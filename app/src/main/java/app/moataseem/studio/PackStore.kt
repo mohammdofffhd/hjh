@@ -265,6 +265,49 @@ object PackStore {
   }
  }
 
+ fun validateForWhatsApp(c:Context,id:String){
+  val p=read(c,id)
+  require(p.name.isNotBlank() && p.name.length<=128){"اسم الحزمة يجب أن يكون من 1 إلى 128 حرفًا"}
+  require(p.publisher.isNotBlank() && p.publisher.length<=128){"اسم الناشر يجب ألا يتجاوز 128 حرفًا"}
+  require(p.stickers.size in 3..60){"الحزمة تحتاج من 3 إلى 60 ملصقًا"}
+
+  val directory=dir(c,id)
+  val tray=File(directory,"tray.png")
+  require(tray.isFile && tray.length()<=50*1024){"صورة غلاف الحزمة غير صالحة أو أكبر من 50KB"}
+  val trayBounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+  BitmapFactory.decodeFile(tray.absolutePath,trayBounds)
+  require(trayBounds.outWidth in 24..512 && trayBounds.outHeight in 24..512){"أبعاد صورة الغلاف يجب أن تكون بين 24 و512 بكسل"}
+
+  p.stickers.forEachIndexed{index,sticker->
+   val image=File(directory,sticker.file)
+   val maxSize=if(p.animated)500*1024L else 100*1024L
+   require(image.isFile && image.length() in 1..maxSize){"الملصق \${index+1} غير صالح أو حجمه أكبر من الحد المسموح"}
+   val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+   BitmapFactory.decodeFile(image.absolutePath,bounds)
+   require(bounds.outWidth==512 && bounds.outHeight==512){"الملصق \${index+1} يجب أن يكون 512×512"}
+
+   sticker.sound?.let{name->
+    require(name.length<=128 && !name.contains('/') && !name.contains("..")){"اسم ملف الصوت غير صالح"}
+    require(name.endsWith(".opus") || name.endsWith(".m4a")){"صيغة صوت الملصق غير مدعومة. أعد إرفاق الصوت من داخل التطبيق"}
+    val sound=File(directory,name)
+    require(sound.isFile && sound.length() in 1..(256*1024L)){"ملف صوت الملصق \${index+1} غير صالح أو أكبر من 256KB"}
+    val header=ByteArray(minOf(64L,sound.length()).toInt())
+    sound.inputStream().use{it.read(header)}
+    if(name.endsWith(".m4a")){
+     require(header.size>=8 && String(header,4,4,Charsets.US_ASCII)=="ftyp"){"ملف الصوت M4A ليس بصيغة MP4/AAC صحيحة"}
+    }else{
+     require(header.size>=36 && String(header,0,4,Charsets.US_ASCII)=="OggS" && String(header,28,8,Charsets.US_ASCII)=="OpusHead"){"ملف OPUS يجب أن يكون داخل حاوية OGG"}
+    }
+    val retriever=MediaMetadataRetriever()
+    val duration=try{
+     retriever.setDataSource(sound.absolutePath)
+     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L
+    }finally{runCatching{retriever.release()}}
+    require(duration in 1..10_000L){"صوت الملصق \${index+1} يجب ألا يتجاوز 10 ثوانٍ"}
+   }
+  }
+ }
+
  fun removeSticker(c:Context,id:String,index:Int):Pack{
   val p=read(c,id);require(index in p.stickers.indices)
   val removed=p.stickers.removeAt(index)
