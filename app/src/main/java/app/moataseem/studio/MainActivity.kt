@@ -553,24 +553,35 @@ class MainActivity : Activity() {
     }
 
     private fun addMediaNow(id: String, uris: List<Uri>) {
-        var added = 0
-        val errors = mutableListOf<String>()
-        uris.forEach { uri ->
-            try {
-                PackStore.add(this, id, uri)
-                added++
-            } catch (e: Exception) {
-                errors.add(e.message ?: "تعذر استيراد الملف")
+        val progress = ProgressDialog(this).apply {
+            setTitle("جاري تجهيز الملصقات")
+            setMessage("نعالج الملفات بالخلفية حتى لا يتوقف التطبيق…")
+            setCancelable(false)
+            show()
+        }
+        Thread {
+            var added = 0
+            val errors = mutableListOf<String>()
+            uris.forEachIndexed { index, uri ->
+                try {
+                    PackStore.add(this, id, uri)
+                    added++
+                } catch (e: Exception) {
+                    errors.add(e.message ?: "تعذر استيراد الملف")
+                }
             }
-        }
-        val message = if (errors.isEmpty()) {
-            "تمت إضافة $added ملصق بنجاح"
-        } else {
-            "تمت إضافة $added من ${uris.size}. السبب: ${errors.first()}"
-        }
-        toast(message)
-        refreshPacks()
-        showPackDetails(id)
+            runOnUiThread {
+                progress.dismiss()
+                val message = if (errors.isEmpty()) {
+                    "تمت إضافة $added ملصق بنجاح"
+                } else {
+                    "تمت إضافة $added من ${uris.size}. السبب: ${errors.first()}"
+                }
+                toast(message)
+                refreshPacks()
+                showPackDetails(id)
+            }
+        }.start()
     }
 
     @Deprecated("legacy picker")
@@ -587,7 +598,25 @@ class MainActivity : Activity() {
                     importSelectedMedia(id, uris)
                     return
                 }
-                102 -> { PackStore.soundAt(this, id, selectedStickerIndex, data.data ?: error("لم يتم اختيار صوت")); toast("تم تحويل الصوت تلقائيًا إلى AAC/M4A متوافق مع واتساب وإرفاقه 🔊"); showPackDetails(id) }
+                102 -> {
+                    val audioUri = data.data ?: error("لم يتم اختيار صوت")
+                    val progress = ProgressDialog(this).apply {
+                        setMessage("جاري تجهيز الصوت…")
+                        setCancelable(false)
+                        show()
+                    }
+                    Thread {
+                        val result = runCatching { PackStore.soundAt(this, id, selectedStickerIndex, audioUri) }
+                        runOnUiThread {
+                            progress.dismiss()
+                            result.onSuccess {
+                                toast("تم تجهيز الصوت وإرفاقه 🔊")
+                                showPackDetails(id)
+                            }.onFailure { toast(it.message ?: "تعذر استيراد الصوت") }
+                        }
+                    }.start()
+                    return
+                }
                 103 -> { PackStore.setCover(this, id, data.data ?: error("لم يتم اختيار صورة")); toast("تم تحديث الغلاف 🖼") }
             }
         } catch (e: Exception) { toast(e.message ?: "تعذر استيراد الملف") }
