@@ -8,6 +8,7 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaExtractor
 import android.media.MediaMuxer
 import android.media.MediaFormat
+import android.media.MediaCodec.BufferInfo
 import java.nio.ByteBuffer
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -112,7 +113,6 @@ object PackStore {
    require(track>=0){"لم يتم العثور على مسار صوت"}
    extractor.selectTrack(track)
    val format=extractor.getTrackFormat(track)
-   val mime=format.getString(MediaFormat.KEY_MIME)?:error("صيغة صوت غير مدعومة")
    val outputFormat=if(sourceExt=="opus"){
     require(android.os.Build.VERSION.SDK_INT>=29){"قص OPUS تلقائيًا يحتاج Android 10 أو أحدث"}
     MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
@@ -121,7 +121,7 @@ object PackStore {
    muxer.addTrack(format)
    muxer.start()
    val buffer=ByteBuffer.allocate(1024*1024)
-   val info=MediaMuxer.BufferInfo()
+   val info=BufferInfo()
    while(true){
     buffer.clear()
     val size=extractor.readSampleData(buffer,0)
