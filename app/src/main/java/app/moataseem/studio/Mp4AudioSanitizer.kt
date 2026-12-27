@@ -62,7 +62,7 @@ internal object Mp4AudioSanitizer {
 
         if (!removed) return
 
-        require(moov.start > mdat.end) {
+        require(moov.start >= mdat.end) {
             "تعذر إصلاح ملف الصوت على هذا الجهاز؛ جرّب ملف صوت بصيغة OPUS"
         }
 
