@@ -207,7 +207,7 @@ object PackStore {
    var totalPcmBytes=0L
    var outputTrack=-1
    val frameBytes=channels*2
-   val maxPcmBytes=sampleRate.toLong()*frameBytes.toLong()*10L
+   val maxPcmBytes=sampleRate.toLong()*frameBytes.toLong()*9_500L/1_000L
    var loops=0
 
    while(!encoderOutputDone && loops<100000){
@@ -327,6 +327,7 @@ object PackStore {
    muxer?.stop()
    muxerStarted=false
    require(output.exists() && output.length()>0){"تعذر إنشاء ملف الصوت الناتج"}
+   Mp4AudioSanitizer.removeEditList(output)
   }finally{
    runCatching{decoder?.stop()};runCatching{decoder?.release()}
    runCatching{encoder?.stop()};runCatching{encoder?.release()}
@@ -371,6 +372,8 @@ object PackStore {
     sound.inputStream().use{it.read(header)}
     if(name.endsWith(".m4a")){
      require(header.size>=8 && String(header,4,4,Charsets.US_ASCII)=="ftyp"){"ملف الصوت M4A ليس بصيغة MP4/AAC صحيحة"}
+     Mp4AudioSanitizer.removeEditList(sound)
+     require(!Mp4AudioSanitizer.hasEditList(sound)){"ملف M4A يحتوي على Edit List لا يقبله واتساب"}
     }else{
      require(header.size>=36 && String(header,0,4,Charsets.US_ASCII)=="OggS" && String(header,28,8,Charsets.US_ASCII)=="OpusHead"){"ملف OPUS يجب أن يكون داخل حاوية OGG"}
     }
