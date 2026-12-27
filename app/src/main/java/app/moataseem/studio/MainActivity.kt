@@ -167,18 +167,84 @@ class MainActivity : Activity() {
     }
 
     private fun showCreateDialog() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        box.addView(label("اختر نوع الملصقات", 14, muted, true).apply {
+            setPadding(0, dp(4), 0, dp(8))
+        })
+        val modes = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        val staticMode = RadioButton(this).apply {
+            id = 1; text = "ملصقات ثابتة  •  صور"; setTextColor(Color.WHITE)
+            buttonTintList = android.content.res.ColorStateList.valueOf(purple)
+            isChecked = true
+        }
+        val animatedMode = RadioButton(this).apply {
+            id = 2; text = "ملصقات متحركة  •  فيديو / GIF"; setTextColor(Color.WHITE)
+            buttonTintList = android.content.res.ColorStateList.valueOf(purple)
+        }
+        val audioMode = RadioButton(this).apply {
+            id = 3; text = "إرفاق صوت بملصق موجود"; setTextColor(Color.WHITE)
+            buttonTintList = android.content.res.ColorStateList.valueOf(purple)
+        }
+        modes.addView(staticMode); modes.addView(animatedMode); modes.addView(audioMode)
+        box.addView(modes)
         val name = field("اسم الحزمة")
         val author = field("اسم الناشر")
-        val animated = CheckBox(this).apply { text = "حزمة ملصقات متحركة (Animated WebP)"; setTextColor(Color.WHITE); buttonTintList = android.content.res.ColorStateList.valueOf(purple) }
-        box.addView(name, full()); box.addView(author, full()); box.addView(animated)
-        val dialog = AlertDialog.Builder(this).setTitle("إنشاء حزمة جديدة").setView(box).setNegativeButton("إلغاء", null).setPositiveButton("إنشاء", null).create()
+        box.addView(name, full()); box.addView(author, full())
+        modes.setOnCheckedChangeListener { _, checkedId ->
+            val creating = checkedId != 3
+            name.visibility = if (creating) android.view.View.VISIBLE else android.view.View.GONE
+            author.visibility = if (creating) android.view.View.VISIBLE else android.view.View.GONE
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("صناعة الملصقات")
+            .setView(box)
+            .setNegativeButton("إلغاء", null)
+            .setPositiveButton("متابعة", null)
+            .create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val n = name.text.toString().trim(); val a = author.text.toString().trim()
-                if (n.isBlank() || a.isBlank()) toast("اكتب اسم الحزمة والناشر")
-                else if (n.length > 128 || a.length > 128) toast("اسم الحزمة والناشر يجب ألا يتجاوزا 128 حرفًا")
-                else { val p = PackStore.create(this, n, a, animated.isChecked); selected = p.id; dialog.dismiss(); refreshPacks(); showPackDetails(p.id) }
+                when (modes.checkedRadioButtonId) {
+                    3 -> {
+                        val packs = PackStore.all(this)
+                        if (packs.isEmpty()) {
+                            toast("أنشئ حزمة أولًا، ثم أرفق الصوت بملصقاتها")
+                            return@setOnClickListener
+                        }
+                        dialog.dismiss()
+                        val labels = packs.map {
+                            it.name + "  •  " + it.stickers.size + " ملصق"
+                        }.toTypedArray()
+                        AlertDialog.Builder(this)
+                            .setTitle("اختر الحزمة")
+                            .setItems(labels) { _, index -> showSoundStickerPicker(packs[index].id) }
+                            .setNegativeButton("إلغاء", null)
+                            .show()
+                    }
+                    else -> {
+                        val n = name.text.toString().trim()
+                        val a = author.text.toString().trim()
+                        if (n.isBlank() || a.isBlank()) {
+                            toast("اكتب اسم الحزمة والناشر")
+                        } else if (n.length > 128 || a.length > 128) {
+                            toast("اسم الحزمة والناشر يجب ألا يتجاوزا 128 حرفًا")
+                        } else {
+                            val animated = modes.checkedRadioButtonId == 2
+                            val p = PackStore.create(this, n, a, animated)
+                            selected = p.id
+                            dialog.dismiss()
+                            refreshPacks()
+                            if (animated) {
+                                toast("اختر فيديو أو GIF أو Animated WebP")
+                            } else {
+                                toast("اختر الصور التي تريد تحويلها إلى ملصقات")
+                            }
+                            pickerMedia(true)
+                        }
+                    }
+                }
             }
         }
         dialog.show()
