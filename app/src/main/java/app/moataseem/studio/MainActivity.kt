@@ -626,6 +626,11 @@ class MainActivity : Activity() {
     @Deprecated("legacy picker")
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         super.onActivityResult(req, res, data)
+        if (req == 200) {
+            ProviderDiagnostics.log(this, "WHATSAPP_ACTIVITY_RESULT resultCode=$res dataPresent=${data != null}")
+            if (res != RESULT_OK) toast("واتساب أعاد رفضًا أو إلغاء. افتح تقرير التشخيص لمعرفة ما قرأه.")
+            return
+        }
         if (res != RESULT_OK || data == null) return
         val id = selected ?: return
         try {
@@ -657,7 +662,7 @@ class MainActivity : Activity() {
                     return
                 }
                 103 -> { PackStore.setCover(this, id, data.data ?: error("لم يتم اختيار صورة")); toast("تم تحديث الغلاف 🖼") }
-                200 -> { ProviderDiagnostics.log(this, "WHATSAPP_RESULT resultCode=$res data=$data"); toast(if (res == RESULT_OK) "واتساب أعاد نتيجة نجاح" else "واتساب رفض أو أغلق الاستيراد؛ افتح تقرير التشخيص") }
+ 
             }
         } catch (e: Exception) { toast(e.message ?: "تعذر استيراد الملف") }
         refreshPacks()
