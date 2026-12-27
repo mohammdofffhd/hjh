@@ -21,7 +21,7 @@ import java.util.UUID
 import kotlin.math.max
 
 data class Sticker(val file:String, val sound:String?=null)
-data class Pack(val id:String, val name:String, val publisher:String, val animated:Boolean, var version:String, val stickers:MutableList<Sticker>)
+data class Pack(val id:String, val name:String, val publisher:String, var animated:Boolean, var version:String, val stickers:MutableList<Sticker>)
 
 object PackStore {
  fun dir(c:Context,id:String)=File(File(c.filesDir,"packs").apply{mkdirs()},id)
@@ -53,23 +53,83 @@ object PackStore {
   b.recycle();if(crop!==b)crop.recycle();if(scaled!==crop&&scaled!==b)scaled.recycle()
   c.contentResolver.notifyChange(Uri.parse("content://"+BuildConfig.CONTENT_PROVIDER_AUTHORITY+"/metadata"),null)
  }
+ fun requiresAnimatedPack(c:Context,uri:Uri):Boolean =
+  AnimatedWebpEncoder.isVideo(c,uri) || AnimatedWebpEncoder.isGif(c,uri) || AnimatedWebpEncoder.isAnimatedWebp(c,uri)
+
+ fun convertToAnimated(c:Context,id:String):Pack{
+  val p=read(c,id)
+  if(p.animated)return p
+  val directory=dir(c,id)
+  p.stickers.forEachIndexed{index,sticker->
+   val source=File(directory,sticker.file)
+   val converted=File(directory,"convert_"+index+"_"+System.currentTimeMillis()+".webp")
+   try{
+    AnimatedWebpEncoder.fromStillFile(source,converted)
+    require(converted.length()<=500*1024){"تعذر تحويل الملصق ${index+1} إلى متحرك ضمن حد الحجم"}
+    if(!converted.renameTo(source)){
+     converted.copyTo(source,true)
+     converted.delete()
+    }
+   }catch(e:Exception){
+    converted.delete()
+    throw e
+   }
+  }
+  p.animated=true
+  p.version=System.currentTimeMillis().toString()
+  save(c,p)
+  return p
+ }
+
  fun add(c:Context,id:String,uri:Uri):Pack{
-  val p=read(c,id);require(p.stickers.size<60){"الحد الأقصى 60 ملصقًا"}
-  val name=display(c,uri);val ext=name.substringAfterLast('.',"").lowercase();val out=File(dir(c,id),"sticker_"+System.currentTimeMillis()+".webp")
+  val p=read(c,id)
+  require(p.stickers.size<60){"الحد الأقصى 60 ملصقًا"}
+  val name=display(c,uri)
+  val ext=name.substringAfterLast('.',"").lowercase()
+  val out=File(dir(c,id),"sticker_"+System.currentTimeMillis()+"_"+UUID.randomUUID().toString().take(5)+".webp")
+
+  if(!p.animated && requiresAnimatedPack(c,uri)){
+   error("هذا ملف متحرك. حوّل نوع الحزمة إلى متحركة أولًا حتى لا تختلط الملصقات الثابتة والمتحركة")
+  }
+
   if(p.animated){
-   require(ext=="webp"){"للحزمة المتحركة اختر ملف Animated WebP"}
-   c.contentResolver.openInputStream(uri).use{requireNotNull(it).copyTo(out.outputStream())}
+   when{
+    AnimatedWebpEncoder.isVideo(c,uri)->AnimatedWebpEncoder.fromVideo(c,uri,out)
+    AnimatedWebpEncoder.isGif(c,uri)->AnimatedWebpEncoder.fromGif(c,uri,out)
+    ext=="webp" && AnimatedWebpEncoder.isAnimatedWebp(c,uri)->{
+     c.contentResolver.openInputStream(uri).use{requireNotNull(it).copyTo(out.outputStream())}
+    }
+    else->{
+     val temp=File(dir(c,id),"source_"+UUID.randomUUID()+"."+ext.ifBlank{"img"})
+     try{
+      c.contentResolver.openInputStream(uri).use{requireNotNull(it).copyTo(temp.outputStream())}
+      AnimatedWebpEncoder.fromStillFile(temp,out)
+     }finally{temp.delete()}
+    }
+   }
+   require(AnimatedWebpEncoder.isAnimatedWebpFile(out)){"الملف الناتج ليس Animated WebP صالحًا"}
    require(out.length()<=500*1024){"حجم الملصق المتحرك يتجاوز 500KB"}
   }else{
    val b=c.contentResolver.openInputStream(uri).use{BitmapFactory.decodeStream(it)}?:error("تعذرت قراءة الصورة")
-   val scale=max(512f/b.width,512f/b.height);val w=(b.width*scale).toInt().coerceAtLeast(512);val h=(b.height*scale).toInt().coerceAtLeast(512)
-   val scaled=Bitmap.createScaledBitmap(b,w,h,true);val square=Bitmap.createBitmap(scaled,(w-512)/2,(h-512)/2,512,512)
+   val scale=max(512f/b.width,512f/b.height)
+   val w=(b.width*scale).toInt().coerceAtLeast(512)
+   val h=(b.height*scale).toInt().coerceAtLeast(512)
+   val scaled=Bitmap.createScaledBitmap(b,w,h,true)
+   val square=Bitmap.createBitmap(scaled,(w-512)/2,(h-512)/2,512,512)
    var q=88
-   do{FileOutputStream(out).use{@Suppress("DEPRECATION") square.compress(Bitmap.CompressFormat.WEBP,q,it)};q-=8}while(out.length()>100*1024&&q>=40)
-   b.recycle();if(scaled!==b)scaled.recycle();if(square!==scaled&&square!==b)square.recycle()
+   do{
+    FileOutputStream(out).use{@Suppress("DEPRECATION") square.compress(Bitmap.CompressFormat.WEBP,q,it)}
+    q-=8
+   }while(out.length()>100*1024&&q>=40)
+   b.recycle()
+   if(scaled!==b)scaled.recycle()
+   if(square!==scaled&&square!==b)square.recycle()
    require(out.length()<=100*1024){"الصورة أكبر من حد واتساب بعد الضغط"}
   }
-  p.stickers.add(Sticker(out.name));p.version=System.currentTimeMillis().toString();save(c,p);return p
+  p.stickers.add(Sticker(out.name))
+  p.version=System.currentTimeMillis().toString()
+  save(c,p)
+  return p
  }
  fun sound(c:Context,id:String,uri:Uri):Pack = soundAt(c,id,read(c,id).stickers.lastIndex,uri)
 
