@@ -263,8 +263,13 @@ class MainActivity : Activity() {
 
     private fun addToWhatsApp(p: Pack) {
         if (p.stickers.size < 3) { toast("أضف 3 ملصقات على الأقل"); return }
-        try { PackStore.validateForWhatsApp(this, p.id) }
-        catch (e: Exception) { toast(e.message ?: "الحزمة تحتاج تصحيحًا قبل إضافتها"); return }
+        try {
+            PackStore.validateForWhatsApp(this, p.id)
+            verifyWhatsAppProvider(p)
+        } catch (e: Exception) {
+            toast(e.message ?: "تعذر تجهيز الحزمة لواتساب")
+            return
+        }
 
         val partsCount = (p.stickers.size + 29) / 30
         if (partsCount <= 1) { startWhatsAppPack(p.id, p.name); return }
@@ -289,6 +294,55 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("إلغاء", null)
             .show()
+    }
+
+    private fun verifyWhatsAppProvider(p: Pack) {
+        val authority = BuildConfig.CONTENT_PROVIDER_AUTHORITY
+        val resolver = contentResolver
+        val meta = Uri.parse("content://$authority/metadata/${p.id}")
+        val stickerList = Uri.parse("content://$authority/stickers/${p.id}")
+
+        val metadataType = resolver.getType(meta)
+        require(metadataType == "vnd.android.cursor.item/vnd.$authority.metadata") {
+            "خلل في نوع بيانات الحزمة: $metadataType"
+        }
+        resolver.query(meta, null, null, null, null).use { cursor ->
+            require(cursor != null && cursor.moveToFirst()) { "مزوّد واتساب لا يعرض بيانات الحزمة" }
+            require(cursor.getString(cursor.getColumnIndexOrThrow("sticker_pack_identifier")) == p.id) {
+                "معرّف الحزمة لا يطابق بيانات واتساب"
+            }
+            require(cursor.getString(cursor.getColumnIndexOrThrow("sticker_pack_icon")) == "tray.png") {
+                "اسم غلاف الحزمة غير صحيح"
+            }
+        }
+
+        val stickersType = resolver.getType(stickerList)
+        require(stickersType == "vnd.android.cursor.dir/vnd.$authority.stickers") {
+            "خلل في نوع قائمة الملصقات: $stickersType"
+        }
+        resolver.query(stickerList, null, null, null, null).use { cursor ->
+            require(cursor != null && cursor.count == p.stickers.size) {
+                "واتساب لا يستطيع قراءة قائمة الملصقات كاملة"
+            }
+            val fileColumn = cursor.getColumnIndexOrThrow("sticker_file_name")
+            val names = mutableSetOf<String>()
+            while (cursor.moveToNext()) names.add(cursor.getString(fileColumn))
+            require(names.size == p.stickers.size && p.stickers.all { it.file in names }) {
+                "أسماء ملفات الملصقات لا تطابق القائمة"
+            }
+        }
+
+        val assets = listOf("tray.png") + p.stickers.map { it.file }
+        assets.forEach { name ->
+            val uri = Uri.parse("content://$authority/stickers_asset/${p.id}/$name")
+            val expectedType = if (name == "tray.png") "image/png" else "image/webp"
+            require(resolver.getType(uri) == expectedType) {
+                "نوع ملف غير صحيح داخل المزوّد: $name"
+            }
+            resolver.openAssetFileDescriptor(uri, "r").use { descriptor ->
+                require(descriptor != null) { "تعذر فتح الملف الذي سيقرأه واتساب: $name" }
+            }
+        }
     }
 
     private fun startWhatsAppPack(packId: String, packName: String) {
