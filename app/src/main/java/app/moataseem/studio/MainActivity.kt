@@ -39,8 +39,12 @@ class MainActivity : Activity() {
         scroll.addView(root)
         setContentView(scroll)
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        top.addView(label("𝑴𝑶𝑨𝑻𝑨𝑺𝑬𝑬𝑴", 23, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
-        top.addView(label("STICKER STUDIO", 10, 0xffc4a7ff.toInt(), true))
+        top.addView(ImageView(this).apply { setImageResource(R.drawable.app_icon); scaleType = ImageView.ScaleType.CENTER_CROP; background = rounded(panel, 14); clipToOutline = true }, LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginEnd = dp(12) })
+        val brand = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        brand.addView(label("𝑴𝑶𝑨𝑻𝑨𝑺𝑬𝑬𝑴", 21, Color.WHITE, true))
+        brand.addView(label("STICKER STUDIO", 10, 0xffc4a7ff.toInt(), true))
+        top.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(label("PRO", 11, 0xffe6d5ff.toInt(), true).apply { setPadding(dp(10), dp(6), dp(10), dp(6)); background = rounded(0xff49346b.toInt(), 20) })
         root.addView(top)
         root.addView(label("اصنع ملصقاتك. رتّب حزمك. وشاركها.", 13, muted).apply { setPadding(0, dp(5), 0, dp(18)) })
 
@@ -122,6 +126,7 @@ class MainActivity : Activity() {
             }
         }
         dialog.show()
+        dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.90f).toInt(), -2)
     }
 
     private fun showPackDetails(id: String) {
@@ -144,7 +149,7 @@ class MainActivity : Activity() {
 
     private fun showPackActions(id: String) {
         val p = PackStore.read(this, id)
-        val options = arrayOf("إضافة صور / ملصقات", "اختيار صورة غلاف", "إضافة صوت للملصق الأخير", "إضافة الحزمة إلى واتساب", "تعديل اسم الحزمة والناشر", "حذف الحزمة")
+        val options = arrayOf("إضافة صور / ملصقات", "اختيار صورة غلاف", "إضافة صوت للملصق الأخير", "إضافة الحزمة إلى واتساب", "تعديل اسم الحزمة والناشر", "نسخ الحزمة", "حذف الحزمة")
         AlertDialog.Builder(this).setTitle("إدارة الحزمة").setItems(options) { _, which ->
             selected = id
             when (which) {
@@ -153,7 +158,8 @@ class MainActivity : Activity() {
                 2 -> if (p.stickers.isEmpty()) toast("أضف ملصقًا أولًا") else picker(102, "audio/*")
                 3 -> addToWhatsApp(p)
                 4 -> renamePack(id)
-                5 -> AlertDialog.Builder(this).setTitle("حذف الحزمة؟").setMessage("سيتم حذف الحزمة وملصقاتها من هذا التطبيق.").setNegativeButton("إلغاء", null).setPositiveButton("حذف") { _, _ -> PackStore.dir(this, id).deleteRecursively(); refreshPacks(); toast("تم حذف الحزمة") }.show()
+                5 -> duplicatePack(id)
+                6 -> AlertDialog.Builder(this).setTitle("حذف الحزمة؟").setMessage("سيتم حذف الحزمة وملصقاتها من هذا التطبيق.").setNegativeButton("إلغاء", null).setPositiveButton("حذف") { _, _ -> PackStore.dir(this, id).deleteRecursively(); refreshPacks(); toast("تم حذف الحزمة") }.show()
             }
         }.show()
     }
@@ -169,6 +175,19 @@ class MainActivity : Activity() {
             if (n.isNotBlank() && a.isNotBlank()) { PackStore.save(this, p.copy(name = n, publisher = a, version = System.currentTimeMillis().toString())); refreshPacks(); toast("تم تحديث بيانات الحزمة") }
             else toast("الاسم والناشر مطلوبان")
         }.show()
+    }
+
+    private fun duplicatePack(id: String) {
+        try {
+            val source = PackStore.read(this, id)
+            val copy = PackStore.create(this, source.name + " - نسخة", source.publisher, source.animated)
+            val from = PackStore.dir(this, id)
+            val to = PackStore.dir(this, copy.id)
+            from.listFiles()?.filter { it.name != "pack.json" }?.forEach { it.copyTo(java.io.File(to, it.name), overwrite = true) }
+            PackStore.save(this, copy.copy(stickers = source.stickers.toMutableList()))
+            refreshPacks()
+            toast("تم نسخ الحزمة بكل ملصقاتها")
+        } catch (e: Exception) { toast(e.message ?: "تعذر نسخ الحزمة") }
     }
 
     private fun addToWhatsApp(p: Pack) {
@@ -217,9 +236,9 @@ class MainActivity : Activity() {
     }
 
     private fun field(h: String) = EditText(this).apply {
-        hint = h; setHintTextColor(muted); setTextColor(Color.WHITE); textSize = 14f; setSingleLine(true)
-        setPadding(dp(13), 0, dp(13), 0); background = rounded(panel, 12)
-        layoutParams = LinearLayout.LayoutParams(-1, dp(48)).apply { bottomMargin = dp(9) }
+        hint = h; setHintTextColor(muted); setTextColor(Color.WHITE); textSize = 16f; setSingleLine(true)
+        setPadding(dp(16), 0, dp(16), 0); background = rounded(panel, 14)
+        layoutParams = LinearLayout.LayoutParams(-1, dp(58)).apply { bottomMargin = dp(12) }
     }
     private fun label(s: String, size: Int, color: Int, bold: Boolean = false) = TextView(this).apply {
         text = s; textSize = size.toFloat(); setTextColor(color); if (bold) typeface = Typeface.DEFAULT_BOLD
