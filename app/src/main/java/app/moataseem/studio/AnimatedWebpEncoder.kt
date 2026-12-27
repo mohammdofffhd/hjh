@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Movie
 import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.net.Uri
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -51,7 +52,16 @@ object AnimatedWebpEncoder {
             val frameDuration = (trimmed / count).toInt().coerceAtLeast(50)
             repeat(count) { i ->
                 val timeMs = min(i * frameDuration.toLong(), max(0L, trimmed - 1L))
-                val frame = retriever.getFrameAtTime(timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                val frame = if (Build.VERSION.SDK_INT >= 27) {
+                    retriever.getScaledFrameAtTime(
+                        timeMs * 1000L,
+                        MediaMetadataRetriever.OPTION_CLOSEST,
+                        SIZE,
+                        SIZE
+                    )
+                } else {
+                    retriever.getFrameAtTime(timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                }
                 if (frame != null) frames.add(square(frame).also { frame.recycle() })
             }
             require(frames.size >= 2) { "تعذر استخراج إطارات كافية من الفيديو" }
