@@ -586,7 +586,7 @@ class MainActivity : Activity() {
                     importSelectedMedia(id, uris)
                     return
                 }
-                102 -> { PackStore.soundAt(this, id, selectedStickerIndex, data.data ?: error("لم يتم اختيار صوت")); toast("تم إرفاق الصوت بالملصق 🔊"); showPackDetails(id) }
+                102 -> { PackStore.soundAt(this, id, selectedStickerIndex, data.data ?: error("لم يتم اختيار صوت")); toast("تم تحويل الصوت تلقائيًا إلى AAC/M4A متوافق مع واتساب وإرفاقه 🔊"); showPackDetails(id) }
                 103 -> { PackStore.setCover(this, id, data.data ?: error("لم يتم اختيار صورة")); toast("تم تحديث الغلاف 🖼") }
             }
         } catch (e: Exception) { toast(e.message ?: "تعذر استيراد الملف") }
