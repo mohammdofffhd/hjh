@@ -405,16 +405,18 @@ object PackStore {
    dec=MediaCodec.createDecoderByType(mime);dec.configure(fmt,null,null,0);dec.start()
    var rate=fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE);var channels=fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);var encoding=AudioFormat.ENCODING_PCM_16BIT
    val pcm=ByteArrayOutputStream();val info=MediaCodec.BufferInfo();var inDone=false;var outDone=false;var loops=0
-   val max=48_000L*2L*9_500L/1000L
+   // Limit by the decoder's actual PCM sample rate; using 48 kHz here
+   // over-kept audio from sources decoded at 44.1 kHz or lower.
+   var maxPcmBytes=rate.toLong()*2L*9_500L/1_000L
    while(!outDone && loops++<100_000){
     var work=false
     if(!inDone){val ix=dec.dequeueInputBuffer(10_000);if(ix>=0){val buf=dec.getInputBuffer(ix)?:error("تعذر تجهيز الصوت");buf.clear();val time=ex.sampleTime
      if(time<0 || time>=9_500_000L){dec.queueInputBuffer(ix,0,0,9_500_000L,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inDone=true}
      else{val n=ex.readSampleData(buf,0);if(n<0){dec.queueInputBuffer(ix,0,0,0L,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inDone=true}else{dec.queueInputBuffer(ix,0,n,time,ex.sampleFlags);ex.advance()}};work=true}}
     val ix=dec.dequeueOutputBuffer(info,10_000)
-    when{ix==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED->{val of=dec.outputFormat;rate=of.getInteger(MediaFormat.KEY_SAMPLE_RATE);channels=of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);encoding=runCatching{of.getInteger(MediaFormat.KEY_PCM_ENCODING)}.getOrDefault(AudioFormat.ENCODING_PCM_16BIT);work=true}
-     ix>=0->{if(info.size>0 && pcm.size().toLong()<max*2){val buf=dec.getOutputBuffer(ix)?:error("تعذر قراءة الصوت");val mono=convertDecodedPcmToMono16(buf,info.offset,info.size,channels,encoding);val room=(max*2-pcm.size()).toInt().coerceAtLeast(0);pcm.write(mono,0,minOf(mono.size,room-room%2))}
-      val eos=(info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;dec.releaseOutputBuffer(ix,false);if(eos || pcm.size().toLong()>=max*2)outDone=true;work=true}}
+    when{ix==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED->{val of=dec.outputFormat;rate=of.getInteger(MediaFormat.KEY_SAMPLE_RATE);channels=of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);encoding=runCatching{of.getInteger(MediaFormat.KEY_PCM_ENCODING)}.getOrDefault(AudioFormat.ENCODING_PCM_16BIT);maxPcmBytes=rate.toLong()*2L*9_500L/1_000L;work=true}
+     ix>=0->{if(info.size>0 && pcm.size().toLong()<maxPcmBytes){val buf=dec.getOutputBuffer(ix)?:error("تعذر قراءة الصوت");val mono=convertDecodedPcmToMono16(buf,info.offset,info.size,channels,encoding);val room=(maxPcmBytes-pcm.size()).toInt().coerceAtLeast(0);pcm.write(mono,0,minOf(mono.size,room-room%2))}
+      val eos=(info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;dec.releaseOutputBuffer(ix,false);if(eos || pcm.size().toLong()>=maxPcmBytes)outDone=true;work=true}}
     if(!work)Thread.sleep(1)
    }
    require(outDone && pcm.size()>=2){"تعذر فك ترميز هذا الصوت"}
