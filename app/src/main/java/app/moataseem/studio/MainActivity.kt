@@ -158,7 +158,7 @@ class MainActivity : Activity() {
         root.addView(label("${p.stickers.size} / 60 ملصقًا", 14, 0xffc6a8ff.toInt(), true).apply { setPadding(0, 0, 0, dp(14)) })
         root.addView(actionButton("＋ إضافة ملصقات", true) {
             selected = id
-            picker(101, if (p.animated) "image/webp" else "image/*", true)
+            pickerMedia(true)
         })
         root.addView(actionButton("إدارة الحزمة وإعداداتها", false) { showPackActions(id) })
 
@@ -220,13 +220,13 @@ class MainActivity : Activity() {
 
     private fun showPackActions(id: String) {
         val p = PackStore.read(this, id)
-        val options = arrayOf("إضافة صور / ملصقات", "اختيار صورة غلاف", "إضافة صوت للملصق الأخير", "إضافة الحزمة إلى واتساب", "تعديل اسم الحزمة والناشر", "نسخ الحزمة", "حذف الحزمة")
+        val options = arrayOf("إضافة صور أو فيديو أو GIF", "اختيار صورة غلاف", "إرفاق صوت لملصق", "إضافة الحزمة إلى واتساب", "تعديل اسم الحزمة والناشر", "نسخ الحزمة", "حذف الحزمة")
         AlertDialog.Builder(this).setTitle("إدارة الحزمة").setItems(options) { _, which ->
             selected = id
             when (which) {
-                0 -> picker(101, "image/*", true)
+                0 -> pickerMedia(true)
                 1 -> picker(103, "image/*")
-                2 -> if (p.stickers.isEmpty()) toast("أضف ملصقًا أولًا") else picker(102, "audio/*")
+                2 -> showSoundStickerPicker(id)
                 3 -> addToWhatsApp(p)
                 4 -> renamePack(id)
                 5 -> duplicatePack(id)
@@ -354,10 +354,81 @@ class MainActivity : Activity() {
         } catch (_: Exception) { toast("تأكد من تثبيت واتساب وتحديثه") }
     }
 
+    private fun pickerMedia(multiple: Boolean = false) {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .setType("*/*")
+            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+            .addCategory(Intent.CATEGORY_OPENABLE)
+        if (multiple) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        startActivityForResult(i, 101)
+    }
+
     private fun picker(code: Int, type: String, multiple: Boolean = false) {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).setType(type).addCategory(Intent.CATEGORY_OPENABLE)
         if (multiple) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         startActivityForResult(i, code)
+    }
+
+    private fun showSoundStickerPicker(id: String) {
+        val pack = PackStore.read(this, id)
+        if (pack.stickers.isEmpty()) { toast("أضف ملصقًا أولًا"); return }
+        val labels = pack.stickers.mapIndexed { index, sticker ->
+            "ملصق ${index + 1}" + if (sticker.sound == null) "  •  بدون صوت" else "  •  صوت مرفق"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("اختر الملصق لإرفاق الصوت")
+            .setItems(labels) { _, index ->
+                selected = id
+                selectedStickerIndex = index
+                picker(102, "audio/*")
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun importSelectedMedia(id: String, uris: List<Uri>) {
+        if (uris.isEmpty()) { toast("لم يتم اختيار ملفات"); return }
+        val pack = PackStore.read(this, id)
+        val containsMotion = uris.any { PackStore.requiresAnimatedPack(this, it) }
+        if (containsMotion && !pack.animated) {
+            AlertDialog.Builder(this)
+                .setTitle("تحويل الحزمة إلى متحركة؟")
+                .setMessage("واتساب لا يسمح بخلط الملصقات الثابتة والمتحركة. سأحوّل الملصقات الموجودة إلى صيغة متحركة مع الحفاظ على شكلها، ثم أضيف الفيديو أو GIF.")
+                .setNegativeButton("إلغاء", null)
+                .setPositiveButton("تحويل وإضافة") { _, _ ->
+                    try {
+                        PackStore.convertToAnimated(this, id)
+                        addMediaNow(id, uris)
+                    } catch (e: Exception) {
+                        toast(e.message ?: "تعذر تحويل الحزمة")
+                        showPackDetails(id)
+                    }
+                }
+                .show()
+        } else {
+            addMediaNow(id, uris)
+        }
+    }
+
+    private fun addMediaNow(id: String, uris: List<Uri>) {
+        var added = 0
+        val errors = mutableListOf<String>()
+        uris.forEach { uri ->
+            try {
+                PackStore.add(this, id, uri)
+                added++
+            } catch (e: Exception) {
+                errors.add(e.message ?: "تعذر استيراد الملف")
+            }
+        }
+        val message = if (errors.isEmpty()) {
+            "تمت إضافة $added ملصق بنجاح"
+        } else {
+            "تمت إضافة $added من ${uris.size}. السبب: ${errors.first()}"
+        }
+        toast(message)
+        refreshPacks()
+        showPackDetails(id)
     }
 
     @Deprecated("legacy picker")
@@ -371,10 +442,8 @@ class MainActivity : Activity() {
                     val uris = mutableListOf<Uri>()
                     data.clipData?.let { clip -> for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri) }
                     if (uris.isEmpty()) data.data?.let { uris.add(it) }
-                    if (uris.isEmpty()) error("لم يتم اختيار صور")
-                    var added = 0; val errors = mutableListOf<String>()
-                    for (uri in uris) try { PackStore.add(this, id, uri); added++ } catch (e: Exception) { errors.add(e.message ?: "تعذر الاستيراد") }
-                    toast("تمت إضافة " + added + " من " + uris.size + " ملصق" + if (errors.isNotEmpty()) " • تعذر " + errors.size else "")
+                    importSelectedMedia(id, uris)
+                    return
                 }
                 102 -> { PackStore.soundAt(this, id, selectedStickerIndex, data.data ?: error("لم يتم اختيار صوت")); toast("تم إرفاق الصوت بالملصق 🔊"); showPackDetails(id) }
                 103 -> { PackStore.setCover(this, id, data.data ?: error("لم يتم اختيار صورة")); toast("تم تحديث الغلاف 🖼") }
