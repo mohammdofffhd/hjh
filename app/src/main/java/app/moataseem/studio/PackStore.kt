@@ -160,17 +160,11 @@ object PackStore {
    val isOggOpus=isOggOpusFile(raw)
    val magic=raw.inputStream().use{input->ByteArray(4).also{input.read(it)}}
    ProviderDiagnostics.log(c,"SOUND_IMPORT_SOURCE name=$sourceName bytes=${raw.length()} magic=${String(magic,Charsets.US_ASCII)} opusHead=${if(isOggOpus) "YES" else "NO"}")
-   require(!sourceName.endsWith(".opus",ignoreCase=true) || isOggOpus){
-    "الملف المختار اسمه OPUS لكنه لا يحتوي على Ogg Opus صالح. اختر ملف OPUS الأصلي غير المحوّل."
-   }
-
    val target=File(dir(c,id),"sound_"+System.currentTimeMillis()+"_"+UUID.randomUUID().toString().take(6)+".opus")
    finalFile=target
-   if(isOggOpus){
-    require(raw.length() in 1..(256*1024L)){"ملف OPUS أكبر من الحد المسموح (256KB)"}
+   if(isOggOpus && raw.length()<=256*1024L && runCatching{oggOpusDurationMs(raw) in 1..9_500L}.getOrDefault(false)){
     raw.copyTo(target,true)
     val duration=oggOpusDurationMs(target)
-    require(duration in 1..10_000L){"مدة صوت OPUS يجب أن تكون من 1 إلى 10 ثوانٍ"}
     ProviderDiagnostics.log(c,"SOUND_IMPORT_SAVED format=OGG_OPUS file=${target.name} bytes=${target.length()} durationMs=$duration")
    }else{
     transcodeAndTrimToOggOpus(raw,target)
