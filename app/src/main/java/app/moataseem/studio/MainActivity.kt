@@ -18,6 +18,7 @@ class MainActivity : Activity() {
     private var selected: String? = null
     private var query = ""
     private var selectedStickerIndex = -1
+    private var showingPackDetails = false
     private val bg = Color.rgb(12, 10, 22)
     private val panel = Color.rgb(29, 24, 45)
     private val purple = Color.rgb(139, 92, 246)
@@ -30,7 +31,12 @@ class MainActivity : Activity() {
         buildHome()
     }
 
+    override fun onBackPressed() {
+        if (showingPackDetails) buildHome() else super.onBackPressed()
+    }
+
     private fun buildHome() {
+        showingPackDetails = false
         val scroll = ScrollView(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -131,6 +137,7 @@ class MainActivity : Activity() {
     }
 
     private fun showPackDetails(id: String) {
+        showingPackDetails = true
         val p = runCatching { PackStore.read(this, id) }.getOrNull() ?: return
         val scroll = ScrollView(this)
         val root = LinearLayout(this).apply {
