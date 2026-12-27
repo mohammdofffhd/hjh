@@ -1,82 +1,236 @@
 package app.moataseem.studio
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
-import android.net.Uri
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.*
 
-class MainActivity:Activity(){
- private lateinit var list:LinearLayout
- private lateinit var packName:EditText
- private lateinit var publisher:EditText
- private lateinit var animated:CheckBox
- private var selected:String?=null
- private val purple=Color.rgb(119,70,194);private val bg=Color.rgb(9,7,20);private val card=Color.rgb(27,21,45)
- override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);window.statusBarColor=bg;window.navigationBarColor=bg;draw()}
- private fun draw(){
-  val scroll=ScrollView(this);val body=LinearLayout(this).apply{orientation=1;setPadding(dp(18),dp(18),dp(18),dp(24));setBackgroundColor(bg)};scroll.addView(body);setContentView(scroll)
-  val hero=LinearLayout(this).apply{orientation=1;gravity=Gravity.CENTER;background=round(card,22);setPadding(dp(16),dp(18),dp(16),dp(18))}
-  hero.addView(ImageView(this).apply{setImageResource(R.drawable.ic_launcher)},LinearLayout.LayoutParams(dp(96),dp(96)))
-  hero.addView(text("𝑴𝑶𝑨𝑻𝑨𝑺𝑬𝑬𝑴",26,Color.WHITE,true));hero.addView(text("ULTIMATE STICKER STUDIO",11,0xffc5a4ff.toInt(),true));hero.addView(text("اصنع حزم ملصقاتك الصوتية والمتحركة والعادية",13,0xffc4bdd3.toInt()))
-  body.addView(hero,match())
-  body.addView(text("إنشاء حزمة جديدة",18,Color.WHITE,true).apply{setPadding(0,dp(22),0,dp(8))})
-  packName=edit("اسم الحزمة");publisher=edit("اسم الناشر / المصمم");animated=CheckBox(this).apply{text="حزمة متحركة (Animated WebP)";setTextColor(Color.WHITE);buttonTintList=android.content.res.ColorStateList.valueOf(0xffb78cff.toInt())}
-  body.addView(packName,match());body.addView(publisher,match());body.addView(animated)
-  body.addView(button("＋ إنشاء الحزمة",true){val n=packName.text.toString().trim();val p=publisher.text.toString().trim();if(n.isBlank()||p.isBlank())toast("اكتب اسم الحزمة والناشر")else{selected=PackStore.create(this,n,p,animated.isChecked).id;packName.text.clear();publisher.text.clear();animated.isChecked=false;toast("تم إنشاء الحزمة! أضف 3 ملصقات على الأقل.");refresh()}})
-  body.addView(text("حزمك",18,Color.WHITE,true).apply{setPadding(0,dp(24),0,dp(8))})
-  list=LinearLayout(this).apply{orientation=1};body.addView(list,match());refresh()
-  body.addView(text("الملصق العادي: صورة تتحول تلقائيًا إلى WebP ‏512×512. المتحرك: استورد Animated WebP. أضف صوت OPUS أو M4A لكل ملصق.",12,0xffb8afca.toInt()).apply{setPadding(dp(3),dp(18),dp(3),0)})
- }
- private fun refresh(){
-  if(!::list.isInitialized)return;list.removeAllViews();val packs=PackStore.all(this)
-  if(packs.isEmpty())list.addView(text("لا توجد حزم بعد — أنشئ أول حزمة بالأعلى ✨",14,0xffb8afca.toInt()))
-  packs.forEach{p->
-   val box=LinearLayout(this).apply{orientation=1;background=round(card,18);setPadding(dp(14),dp(14),dp(14),dp(14))}
-   box.addView(text(p.name,17,Color.WHITE,true));box.addView(text(p.publisher+" • "+p.stickers.size+"/30 ملصق",12,0xffb8afca.toInt()))
-   box.addView(text(if(p.stickers.size>=3)"جاهزة للإضافة" else "تحتاج "+(3-p.stickers.size)+" ملصقات إضافية",12,0xffbba0ff.toInt()).apply{setPadding(0,dp(8),0,dp(4))})
-   box.addView(button("＋ إضافة ملصقات متعددة دفعة واحدة",false){selected=p.id;picker(101,"image/*",true)})
-   box.addView(button("🖼 اختيار صورة غلاف الحزمة",false){selected=p.id;picker(103,"image/*")})
-   box.addView(button("♫ إضافة صوت لآخر ملصق",false){if(p.stickers.isEmpty())toast("أضف ملصقًا أولًا")else{selected=p.id;picker(102,"audio/*")}})
-   box.addView(button("إضافة الحزمة إلى واتساب  →",true){if(p.stickers.size<3)toast("أضف 3 ملصقات على الأقل")else try{startActivityForResult(Intent("com.whatsapp.intent.action.ENABLE_STICKER_PACK").putExtra("sticker_pack_id",p.id).putExtra("sticker_pack_authority",BuildConfig.CONTENT_PROVIDER_AUTHORITY).putExtra("sticker_pack_name",p.name),200)}catch(e:Exception){toast("تأكد من تثبيت واتساب وتحديثه")}})
-   list.addView(box,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(12)})
-  }
- }
- private fun picker(code:Int,type:String,multiple:Boolean=false){
-  val i=Intent(Intent.ACTION_OPEN_DOCUMENT).setType(type).addCategory(Intent.CATEGORY_OPENABLE)
-  if(multiple)i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
-  startActivityForResult(i,code)
- }
- @Deprecated("legacy picker")
- override fun onActivityResult(req:Int,res:Int,data:Intent?){
-  super.onActivityResult(req,res,data);if(res!=RESULT_OK||data==null)return
-  val id=selected?:return
-  try{
-   when(req){
-    101->{
-     val uris=mutableListOf<Uri>()
-     data.clipData?.let{clip->for(i in 0 until clip.itemCount)uris.add(clip.getItemAt(i).uri)}
-     if(uris.isEmpty())data.data?.let{uris.add(it)}
-     if(uris.isEmpty())error("لم يتم اختيار صور")
-     var added=0;val errors=mutableListOf<String>()
-     for(uri in uris){try{PackStore.add(this,id,uri);added++}catch(e:Exception){errors.add(e.message?: "تعذر استيراد صورة")}}
-     toast("تمت إضافة "+added+" من "+uris.size+" ملصق"+if(errors.isNotEmpty())" • تعذر إضافة "+errors.size else "")
+class MainActivity : Activity() {
+    private lateinit var packsList: LinearLayout
+    private lateinit var search: EditText
+    private var selected: String? = null
+    private var query = ""
+    private val bg = Color.rgb(12, 10, 22)
+    private val panel = Color.rgb(29, 24, 45)
+    private val purple = Color.rgb(139, 92, 246)
+    private val muted = Color.rgb(183, 174, 202)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
+        buildHome()
     }
-    102->{val uri=data.data?:error("لم يتم اختيار صوت");PackStore.sound(this,id,uri);toast("تم إرفاق الصوت بآخر ملصق 🔊")}
-    103->{val uri=data.data?:error("لم يتم اختيار صورة");PackStore.setCover(this,id,uri);toast("تم تحديث صورة غلاف الحزمة 🖼")}
-   }
-  }catch(e:Exception){toast(e.message?: "تعذر استيراد الملف")}
-  refresh()
- }
- private fun text(s:String,size:Int,color:Int,bold:Boolean=false)=TextView(this).apply{text=s;textSize=size.toFloat();setTextColor(color);if(bold)typeface=Typeface.DEFAULT_BOLD;textAlignment=TextView.TEXT_ALIGNMENT_CENTER}
- private fun edit(h:String)=EditText(this).apply{hint=h;setHintTextColor(0xffaaa0bd.toInt());setTextColor(Color.WHITE);textSize=14f;setSingleLine(true);setPadding(dp(13),0,dp(13),0);background=round(0xff241c3a.toInt(),12);layoutParams=LinearLayout.LayoutParams(-1,dp(50)).apply{bottomMargin=dp(8)}}
- private fun button(s:String,primary:Boolean,click:()->Unit)=Button(this).apply{text=s;textSize=13f;isAllCaps=false;setTextColor(Color.WHITE);background=round(if(primary)purple else 0xff40315e.toInt(),12);setOnClickListener{click()};layoutParams=LinearLayout.LayoutParams(-1,dp(46)).apply{topMargin=dp(5)}}
- private fun round(c:Int,r:Int)=GradientDrawable().apply{setColor(c);cornerRadius=dp(r).toFloat()}
- private fun match()=LinearLayout.LayoutParams(-1,-2)
- private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
- private fun toast(s:String)=Toast.makeText(this,s,Toast.LENGTH_LONG).show()
+
+    private fun buildHome() {
+        val scroll = ScrollView(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(28))
+            setBackgroundColor(bg)
+        }
+        scroll.addView(root)
+        setContentView(scroll)
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(label("𝑴𝑶𝑨𝑻𝑨𝑺𝑬𝑬𝑴", 23, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(label("STICKER STUDIO", 10, 0xffc4a7ff.toInt(), true))
+        root.addView(top)
+        root.addView(label("اصنع ملصقاتك. رتّب حزمك. وشاركها.", 13, muted).apply { setPadding(0, dp(5), 0, dp(18)) })
+
+        val hero = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = rounded(0xff302348.toInt(), 22); setPadding(dp(18), dp(18), dp(18), dp(18)) }
+        hero.addView(label("مساحتك الإبداعية ✨", 20, Color.WHITE, true))
+        hero.addView(label("حوّل صورك إلى ملصقات عادية أو متحركة، واجمعها في حزم جاهزة لواتساب.", 13, 0xffddd3ed.toInt()).apply { setPadding(0, dp(7), 0, dp(14)) })
+        hero.addView(actionButton("＋ إنشاء حزمة جديدة", true) { showCreateDialog() })
+        root.addView(hero, full())
+
+        val stats = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(16), 0, dp(18)) }
+        val all = PackStore.all(this)
+        stat(stats, all.size.toString(), "حزمة")
+        stat(stats, all.sumOf { it.stickers.size }.toString(), "ملصق")
+        stat(stats, all.count { it.stickers.size >= 3 }.toString(), "جاهزة")
+        root.addView(stats)
+        val heading = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        heading.addView(label("مكتبتي", 20, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+        heading.addView(label("حزمك المحفوظة", 11, muted))
+        root.addView(heading)
+        search = EditText(this).apply {
+            hint = "ابحث عن حزمة..."; setHintTextColor(muted); setTextColor(Color.WHITE); textSize = 14f
+            setSingleLine(true); setPadding(dp(14), 0, dp(14), 0); background = rounded(panel, 14)
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { query = s?.toString()?.trim().orEmpty(); refreshPacks() }
+                override fun afterTextChanged(s: android.text.Editable?) {}
+            })
+        }
+        root.addView(search, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(12); bottomMargin = dp(12) })
+        packsList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(packsList, full())
+        root.addView(label("يدعم استيراد عدة صور دفعة واحدة، وصور الغلاف، وملفات Animated WebP، وإرفاق صوت بالملصق الأخير.", 11, muted).apply { gravity = Gravity.CENTER; setPadding(dp(4), dp(18), dp(4), 0) })
+        refreshPacks()
+    }
+
+    private fun refreshPacks() {
+        if (!::packsList.isInitialized) return
+        packsList.removeAllViews()
+        val packs = PackStore.all(this).filter { it.name.contains(query, true) || it.publisher.contains(query, true) }
+        if (packs.isEmpty()) {
+            val empty = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; background = rounded(panel, 18); setPadding(dp(20), dp(28), dp(20), dp(28)) }
+            empty.addView(label(if (query.isBlank()) "ما عندك حزم لسه 🌱" else "ما لقينا حزمة بهذا الاسم", 17, Color.WHITE, true))
+            empty.addView(label(if (query.isBlank()) "ابدأ بإنشاء أول حزمة، وستظهر هنا دائمًا." else "جرّب كلمة بحث ثانية.", 12, muted).apply { setPadding(0, dp(7), 0, dp(12)) })
+            if (query.isBlank()) empty.addView(actionButton("إنشاء أول حزمة", true) { showCreateDialog() })
+            packsList.addView(empty, full())
+            return
+        }
+        packs.forEach { p ->
+            val card = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; background = rounded(panel, 18); setPadding(dp(12), dp(12), dp(12), dp(12)); setOnClickListener { showPackDetails(p.id) } }
+            val cover = ImageView(this).apply {
+                val f = java.io.File(PackStore.dir(this@MainActivity, p.id), "tray.png")
+                if (f.exists()) setImageBitmap(BitmapFactory.decodeFile(f.absolutePath)) else setImageResource(R.drawable.ic_launcher)
+                scaleType = ImageView.ScaleType.CENTER_CROP; background = rounded(0xff47345f.toInt(), 14); clipToOutline = true
+            }
+            card.addView(cover, LinearLayout.LayoutParams(dp(68), dp(68)))
+            val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(6), 0) }
+            info.addView(label(p.name, 16, Color.WHITE, true))
+            info.addView(label(p.publisher, 11, muted).apply { setPadding(0, dp(3), 0, dp(6)) })
+            val ready = p.stickers.size >= 3
+            info.addView(label(p.stickers.size.toString() + "/30 ملصق  •  " + if (ready) "جاهزة لواتساب" else "تحتاج " + (3 - p.stickers.size) + " ملصقات", 11, if (ready) 0xff83dfb0.toInt() else 0xffffc779.toInt()))
+            card.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+            card.addView(label("›", 28, muted))
+            packsList.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        }
+    }
+
+    private fun showCreateDialog() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+        val name = field("اسم الحزمة")
+        val author = field("اسم الناشر")
+        val animated = CheckBox(this).apply { text = "حزمة ملصقات متحركة (Animated WebP)"; setTextColor(Color.WHITE); buttonTintList = android.content.res.ColorStateList.valueOf(purple) }
+        box.addView(name, full()); box.addView(author, full()); box.addView(animated)
+        val dialog = AlertDialog.Builder(this).setTitle("إنشاء حزمة جديدة").setView(box).setNegativeButton("إلغاء", null).setPositiveButton("إنشاء", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val n = name.text.toString().trim(); val a = author.text.toString().trim()
+                if (n.isBlank() || a.isBlank()) toast("اكتب اسم الحزمة والناشر")
+                else { val p = PackStore.create(this, n, a, animated.isChecked); selected = p.id; dialog.dismiss(); refreshPacks(); showPackDetails(p.id) }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showPackDetails(id: String) {
+        val p = runCatching { PackStore.read(this, id) }.getOrNull() ?: return
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(4)) }
+        content.addView(label(p.publisher + "  •  " + if (p.animated) "متحركة" else "عادية", 12, muted))
+        content.addView(label(p.stickers.size.toString() + " من 30 ملصقًا", 14, Color.WHITE, true).apply { setPadding(0, dp(8), 0, dp(8)) })
+        val preview = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        p.stickers.take(5).forEach { sticker ->
+            val f = java.io.File(PackStore.dir(this@MainActivity, id), sticker.file)
+            val image = ImageView(this@MainActivity).apply { if (f.exists()) setImageBitmap(BitmapFactory.decodeFile(f.absolutePath)); scaleType = ImageView.ScaleType.CENTER_CROP; background = rounded(0xff45345c.toInt(), 10); clipToOutline = true }
+            preview.addView(image, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(6) })
+        }
+        content.addView(preview)
+        val dialog = AlertDialog.Builder(this).setTitle(p.name).setView(content).setNegativeButton("إغلاق", null).create()
+        dialog.setButton(AlertDialog.BUTTON_NEUTRAL, "إدارة الحزمة", { _, _ -> showPackActions(id) })
+        dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(0xffc6a8ff.toInt()) }
+        dialog.show()
+    }
+
+    private fun showPackActions(id: String) {
+        val p = PackStore.read(this, id)
+        val options = arrayOf("إضافة صور / ملصقات", "اختيار صورة غلاف", "إضافة صوت للملصق الأخير", "إضافة الحزمة إلى واتساب", "تعديل اسم الحزمة والناشر", "حذف الحزمة")
+        AlertDialog.Builder(this).setTitle("إدارة الحزمة").setItems(options) { _, which ->
+            selected = id
+            when (which) {
+                0 -> picker(101, "image/*", true)
+                1 -> picker(103, "image/*")
+                2 -> if (p.stickers.isEmpty()) toast("أضف ملصقًا أولًا") else picker(102, "audio/*")
+                3 -> addToWhatsApp(p)
+                4 -> renamePack(id)
+                5 -> AlertDialog.Builder(this).setTitle("حذف الحزمة؟").setMessage("سيتم حذف الحزمة وملصقاتها من هذا التطبيق.").setNegativeButton("إلغاء", null).setPositiveButton("حذف") { _, _ -> PackStore.dir(this, id).deleteRecursively(); refreshPacks(); toast("تم حذف الحزمة") }.show()
+            }
+        }.show()
+    }
+
+    private fun renamePack(id: String) {
+        val p = PackStore.read(this, id)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), 0, dp(20), 0) }
+        val name = field("اسم الحزمة").apply { setText(p.name) }
+        val author = field("اسم الناشر").apply { setText(p.publisher) }
+        box.addView(name, full()); box.addView(author, full())
+        AlertDialog.Builder(this).setTitle("تعديل بيانات الحزمة").setView(box).setNegativeButton("إلغاء", null).setPositiveButton("حفظ") { _, _ ->
+            val n = name.text.toString().trim(); val a = author.text.toString().trim()
+            if (n.isNotBlank() && a.isNotBlank()) { PackStore.save(this, p.copy(name = n, publisher = a, version = System.currentTimeMillis().toString())); refreshPacks(); toast("تم تحديث بيانات الحزمة") }
+            else toast("الاسم والناشر مطلوبان")
+        }.show()
+    }
+
+    private fun addToWhatsApp(p: Pack) {
+        if (p.stickers.size < 3) { toast("أضف 3 ملصقات على الأقل"); return }
+        try {
+            startActivityForResult(Intent("com.whatsapp.intent.action.ENABLE_STICKER_PACK")
+                .putExtra("sticker_pack_id", p.id)
+                .putExtra("sticker_pack_authority", BuildConfig.CONTENT_PROVIDER_AUTHORITY)
+                .putExtra("sticker_pack_name", p.name), 200)
+        } catch (_: Exception) { toast("تأكد من تثبيت واتساب وتحديثه") }
+    }
+
+    private fun picker(code: Int, type: String, multiple: Boolean = false) {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).setType(type).addCategory(Intent.CATEGORY_OPENABLE)
+        if (multiple) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        startActivityForResult(i, code)
+    }
+
+    @Deprecated("legacy picker")
+    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        super.onActivityResult(req, res, data)
+        if (res != RESULT_OK || data == null) return
+        val id = selected ?: return
+        try {
+            when (req) {
+                101 -> {
+                    val uris = mutableListOf<Uri>()
+                    data.clipData?.let { clip -> for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri) }
+                    if (uris.isEmpty()) data.data?.let { uris.add(it) }
+                    if (uris.isEmpty()) error("لم يتم اختيار صور")
+                    var added = 0; val errors = mutableListOf<String>()
+                    for (uri in uris) try { PackStore.add(this, id, uri); added++ } catch (e: Exception) { errors.add(e.message ?: "تعذر الاستيراد") }
+                    toast("تمت إضافة " + added + " من " + uris.size + " ملصق" + if (errors.isNotEmpty()) " • تعذر " + errors.size else "")
+                }
+                102 -> { PackStore.sound(this, id, data.data ?: error("لم يتم اختيار صوت")); toast("تم إرفاق الصوت بالملصق الأخير 🔊") }
+                103 -> { PackStore.setCover(this, id, data.data ?: error("لم يتم اختيار صورة")); toast("تم تحديث الغلاف 🖼") }
+            }
+        } catch (e: Exception) { toast(e.message ?: "تعذر استيراد الملف") }
+        refreshPacks()
+    }
+
+    private fun stat(parent: LinearLayout, value: String, caption: String) {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; background = rounded(panel, 14); setPadding(dp(8), dp(12), dp(8), dp(12)) }
+        box.addView(label(value, 21, Color.WHITE, true)); box.addView(label(caption, 11, muted))
+        parent.addView(box, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+    }
+
+    private fun field(h: String) = EditText(this).apply {
+        hint = h; setHintTextColor(muted); setTextColor(Color.WHITE); textSize = 14f; setSingleLine(true)
+        setPadding(dp(13), 0, dp(13), 0); background = rounded(panel, 12)
+        layoutParams = LinearLayout.LayoutParams(-1, dp(48)).apply { bottomMargin = dp(9) }
+    }
+    private fun label(s: String, size: Int, color: Int, bold: Boolean = false) = TextView(this).apply {
+        text = s; textSize = size.toFloat(); setTextColor(color); if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
+    private fun actionButton(s: String, primary: Boolean, click: () -> Unit) = Button(this).apply {
+        text = s; textSize = 13f; isAllCaps = false; setTextColor(Color.WHITE)
+        background = rounded(if (primary) purple else 0xff49365f.toInt(), 13); setOnClickListener { click() }
+        layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(5) }
+    }
+    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
+    private fun full() = LinearLayout.LayoutParams(-1, -2)
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 }
