@@ -2,6 +2,7 @@ package app.moataseem.studio
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.ProgressDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -538,13 +539,22 @@ class MainActivity : Activity() {
                 .setMessage("واتساب لا يسمح بخلط الملصقات الثابتة والمتحركة. سأحوّل الملصقات الموجودة إلى صيغة متحركة مع الحفاظ على شكلها، ثم أضيف الفيديو أو GIF.")
                 .setNegativeButton("إلغاء", null)
                 .setPositiveButton("تحويل وإضافة") { _, _ ->
-                    try {
-                        PackStore.convertToAnimated(this, id)
-                        addMediaNow(id, uris)
-                    } catch (e: Exception) {
-                        toast(e.message ?: "تعذر تحويل الحزمة")
-                        showPackDetails(id)
+                    val progress = ProgressDialog(this).apply {
+                        setMessage("جاري تجهيز الحزمة بالخلفية…")
+                        setCancelable(false)
+                        show()
                     }
+                    Thread {
+                        val result = runCatching { PackStore.convertToAnimated(this, id) }
+                        runOnUiThread {
+                            progress.dismiss()
+                            result.onSuccess { addMediaNow(id, uris) }
+                                .onFailure {
+                                    toast(it.message ?: "تعذر تحويل الحزمة")
+                                    showPackDetails(id)
+                                }
+                        }
+                    }.start()
                 }
                 .show()
         } else {
