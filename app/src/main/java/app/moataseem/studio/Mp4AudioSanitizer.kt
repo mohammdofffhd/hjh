@@ -124,13 +124,41 @@ internal object Mp4AudioSanitizer {
 
             require(boxSize >= headerSize && boxSize <= Int.MAX_VALUE.toLong()) { "حجم صندوق MP4 غير صالح" }
             val size = boxSize.toInt()
-            require(offset + size <= end) { "صندوق MP4 يتجاوز نهاية الملف" }
+            val remaining = end - offset
+            if (size > remaining && type == "mdat") {
+                // Some Android MediaMuxer builds leave an oversized mdat length placeholder.
+                // Recover its real boundary from the trailing moov box (written after media data).
+                val moovStart = findTrailingMoov(bytes, offset + headerSize, end)
+                if (moovStart >= 0) {
+                    val recoveredSize = moovStart - offset
+                    require(recoveredSize >= headerSize) { "بنية صندوق بيانات الصوت غير صالحة" }
+                    boxes.add(Box(offset, recoveredSize, headerSize, type))
+                    offset = moovStart
+                    continue
+                }
+            }
+            require(size <= remaining) { "صندوق MP4 يتجاوز نهاية الملف" }
             boxes.add(Box(offset, size, headerSize, type))
             offset += size
         }
 
         require(offset == end) { "تعذر تحليل ملف MP4 كاملًا" }
         return boxes
+    }
+
+    private fun findTrailingMoov(bytes: ByteArray, from: Int, end: Int): Int {
+        var candidate = end - 8
+        while (candidate >= from) {
+            if (bytes[candidate + 4] == 'm'.code.toByte() &&
+                bytes[candidate + 5] == 'o'.code.toByte() &&
+                bytes[candidate + 6] == 'o'.code.toByte() &&
+                bytes[candidate + 7] == 'v'.code.toByte()) {
+                val declared = uint32(bytes, candidate)
+                if (declared >= 8L && declared == (end - candidate).toLong()) return candidate
+            }
+            candidate--
+        }
+        return -1
     }
 
     private fun uint32(bytes: ByteArray, offset: Int): Long =
