@@ -17,6 +17,7 @@ class MainActivity : Activity() {
     private lateinit var search: EditText
     private var selected: String? = null
     private var query = ""
+    private var selectedStickerIndex = -1
     private val bg = Color.rgb(12, 10, 22)
     private val panel = Color.rgb(29, 24, 45)
     private val purple = Color.rgb(139, 92, 246)
@@ -104,7 +105,7 @@ class MainActivity : Activity() {
             info.addView(label(p.name, 16, Color.WHITE, true))
             info.addView(label(p.publisher, 11, muted).apply { setPadding(0, dp(3), 0, dp(6)) })
             val ready = p.stickers.size >= 3
-            info.addView(label(p.stickers.size.toString() + "/30 ملصق  •  " + if (ready) "جاهزة لواتساب" else "تحتاج " + (3 - p.stickers.size) + " ملصقات", 11, if (ready) 0xff83dfb0.toInt() else 0xffffc779.toInt()))
+            info.addView(label(p.stickers.size.toString() + "/60 ملصق  •  " + if (ready) "جاهزة لواتساب" else "تحتاج " + (3 - p.stickers.size) + " ملصقات", 11, if (ready) 0xff83dfb0.toInt() else 0xffffc779.toInt()))
             card.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
             card.addView(label("›", 28, muted))
             packsList.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
@@ -131,20 +132,82 @@ class MainActivity : Activity() {
 
     private fun showPackDetails(id: String) {
         val p = runCatching { PackStore.read(this, id) }.getOrNull() ?: return
-        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(4)) }
-        content.addView(label(p.publisher + "  •  " + if (p.animated) "متحركة" else "عادية", 12, muted))
-        content.addView(label(p.stickers.size.toString() + " من 30 ملصقًا", 14, Color.WHITE, true).apply { setPadding(0, dp(8), 0, dp(8)) })
-        val preview = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        p.stickers.take(5).forEach { sticker ->
-            val f = java.io.File(PackStore.dir(this@MainActivity, id), sticker.file)
-            val image = ImageView(this@MainActivity).apply { if (f.exists()) setImageBitmap(BitmapFactory.decodeFile(f.absolutePath)); scaleType = ImageView.ScaleType.CENTER_CROP; background = rounded(0xff45345c.toInt(), 10); clipToOutline = true }
-            preview.addView(image, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(6) })
+        val scroll = ScrollView(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(28))
+            setBackgroundColor(bg)
         }
-        content.addView(preview)
-        val dialog = AlertDialog.Builder(this).setTitle(p.name).setView(content).setNegativeButton("إغلاق", null).create()
-        dialog.setButton(AlertDialog.BUTTON_NEUTRAL, "إدارة الحزمة", { _, _ -> showPackActions(id) })
-        dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(0xffc6a8ff.toInt()) }
-        dialog.show()
+        scroll.addView(root)
+        setContentView(scroll)
+
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(actionButton("‹ رجوع", false) { buildHome() }, LinearLayout.LayoutParams(dp(94), dp(44)))
+        top.addView(label(p.name, 19, Color.WHITE, true).apply { gravity = Gravity.CENTER; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10) })
+        root.addView(top)
+        root.addView(label(p.publisher + "  •  " + if (p.animated) "ملصقات متحركة" else "ملصقات عادية", 12, muted).apply { setPadding(0, dp(8), 0, dp(4)) })
+        root.addView(label("${p.stickers.size} / 60 ملصقًا", 14, 0xffc6a8ff.toInt(), true).apply { setPadding(0, 0, 0, dp(14)) })
+        root.addView(actionButton("＋ إضافة ملصقات", true) {
+            selected = id
+            picker(101, if (p.animated) "image/webp" else "image/*", true)
+        })
+        root.addView(actionButton("إدارة الحزمة وإعداداتها", false) { showPackActions(id) })
+
+        val grid = android.widget.GridLayout(this).apply { columnCount = 3; useDefaultMargins = false }
+        p.stickers.forEachIndexed { index, sticker ->
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = rounded(panel, 14)
+                setPadding(dp(7), dp(7), dp(7), dp(7))
+            }
+            val f = java.io.File(PackStore.dir(this@MainActivity, id), sticker.file)
+            val image = ImageView(this@MainActivity).apply {
+                if (f.exists()) setImageBitmap(BitmapFactory.decodeFile(f.absolutePath))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setBackgroundColor(Color.WHITE)
+                setOnClickListener {
+                    val big = ImageView(this@MainActivity).apply {
+                        if (f.exists()) setImageBitmap(BitmapFactory.decodeFile(f.absolutePath))
+                        adjustViewBounds = true
+                    }
+                    AlertDialog.Builder(this@MainActivity).setTitle("ملصق ${index + 1}").setView(big)
+                        .setPositiveButton("إغلاق", null).show()
+                }
+            }
+            cell.addView(image, LinearLayout.LayoutParams(-1, dp(100)))
+            cell.addView(label("ملصق ${index + 1}", 11, Color.WHITE, true).apply { setPadding(0, dp(6), 0, dp(4)) })
+            val controls = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            val soundButton = TextView(this@MainActivity).apply {
+                text = if (sticker.sound == null) "♫ صوت" else "♫ مرفق"
+                textSize = 10f; setTextColor(0xffd9c4ff.toInt()); gravity = Gravity.CENTER
+                setPadding(dp(5), dp(7), dp(5), dp(7))
+                setOnClickListener { selected = id; selectedStickerIndex = index; picker(102, "audio/*") }
+            }
+            val deleteButton = TextView(this@MainActivity).apply {
+                text = "حذف"; textSize = 10f; setTextColor(0xffff9b9b.toInt()); gravity = Gravity.CENTER
+                setPadding(dp(5), dp(7), dp(5), dp(7))
+                setOnClickListener {
+                    AlertDialog.Builder(this@MainActivity).setTitle("حذف الملصق؟")
+                        .setMessage("سيتم حذف هذا الملصق من الحزمة.")
+                        .setNegativeButton("إلغاء", null)
+                        .setPositiveButton("حذف") { _, _ ->
+                            PackStore.removeSticker(this@MainActivity, id, index)
+                            showPackDetails(id); refreshPacks(); toast("تم حذف الملصق")
+                        }.show()
+                }
+            }
+            controls.addView(soundButton); controls.addView(deleteButton); cell.addView(controls)
+            val lp = android.widget.GridLayout.LayoutParams().apply {
+                width = 0; height = -2; columnSpec = android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED, 1f)
+                setMargins(dp(4), dp(4), dp(4), dp(4))
+            }
+            grid.addView(cell, lp)
+        }
+        root.addView(grid, full())
+        if (p.stickers.isEmpty()) root.addView(label("لسه ما أضفت ملصقات. اضغط إضافة ملصقات للبدء.", 13, muted).apply { setPadding(0, dp(18), 0, 0) })
+        root.addView(actionButton("إضافة الحزمة إلى واتساب", true) { addToWhatsApp(PackStore.read(this, id)) })
     }
 
     private fun showPackActions(id: String) {
@@ -222,11 +285,12 @@ class MainActivity : Activity() {
                     for (uri in uris) try { PackStore.add(this, id, uri); added++ } catch (e: Exception) { errors.add(e.message ?: "تعذر الاستيراد") }
                     toast("تمت إضافة " + added + " من " + uris.size + " ملصق" + if (errors.isNotEmpty()) " • تعذر " + errors.size else "")
                 }
-                102 -> { PackStore.sound(this, id, data.data ?: error("لم يتم اختيار صوت")); toast("تم إرفاق الصوت بالملصق الأخير 🔊") }
+                102 -> { PackStore.soundAt(this, id, selectedStickerIndex, data.data ?: error("لم يتم اختيار صوت")); toast("تم إرفاق الصوت بالملصق 🔊"); showPackDetails(id) }
                 103 -> { PackStore.setCover(this, id, data.data ?: error("لم يتم اختيار صورة")); toast("تم تحديث الغلاف 🖼") }
             }
         } catch (e: Exception) { toast(e.message ?: "تعذر استيراد الملف") }
         refreshPacks()
+        if (req == 101 || req == 103) showPackDetails(id)
     }
 
     private fun stat(parent: LinearLayout, value: String, caption: String) {
