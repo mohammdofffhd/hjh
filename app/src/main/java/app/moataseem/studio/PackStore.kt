@@ -110,8 +110,8 @@ object PackStore {
    extractor.selectTrack(track)
    val inputFormat=extractor.getTrackFormat(track)
    val mime=inputFormat.getString(MediaFormat.KEY_MIME)?:error("صيغة الصوت غير مدعومة")
-   val sampleRate=inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceIn(8000,48000)
-   val channels=inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1,2)
+   val sampleRate=(if(inputFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 48000).coerceIn(8000,48000)
+   val channels=(if(inputFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1).coerceIn(1,2)
 
    decoder=MediaCodec.createDecoderByType(mime)
    decoder.configure(inputFormat,null,null,0)
@@ -281,16 +281,16 @@ object PackStore {
   p.stickers.forEachIndexed{index,sticker->
    val image=File(directory,sticker.file)
    val maxSize=if(p.animated)500*1024L else 100*1024L
-   require(image.isFile && image.length() in 1..maxSize){"الملصق \${index+1} غير صالح أو حجمه أكبر من الحد المسموح"}
+   require(image.isFile && image.length() in 1..maxSize){"الملصق المحدد غير صالح أو حجمه أكبر من الحد المسموح"}
    val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
    BitmapFactory.decodeFile(image.absolutePath,bounds)
-   require(bounds.outWidth==512 && bounds.outHeight==512){"الملصق \${index+1} يجب أن يكون 512×512"}
+   require(bounds.outWidth==512 && bounds.outHeight==512){"الملصق المحدد يجب أن يكون 512×512"}
 
    sticker.sound?.let{name->
     require(name.length<=128 && !name.contains('/') && !name.contains("..")){"اسم ملف الصوت غير صالح"}
     require(name.endsWith(".opus") || name.endsWith(".m4a")){"صيغة صوت الملصق غير مدعومة. أعد إرفاق الصوت من داخل التطبيق"}
     val sound=File(directory,name)
-    require(sound.isFile && sound.length() in 1..(256*1024L)){"ملف صوت الملصق \${index+1} غير صالح أو أكبر من 256KB"}
+    require(sound.isFile && sound.length() in 1..(256*1024L)){"ملف صوت الملصق المحدد غير صالح أو أكبر من 256KB"}
     val header=ByteArray(minOf(64L,sound.length()).toInt())
     sound.inputStream().use{it.read(header)}
     if(name.endsWith(".m4a")){
@@ -303,7 +303,7 @@ object PackStore {
      retriever.setDataSource(sound.absolutePath)
      retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L
     }finally{runCatching{retriever.release()}}
-    require(duration in 1..10_000L){"صوت الملصق \${index+1} يجب ألا يتجاوز 10 ثوانٍ"}
+    require(duration in 1..10_000L){"صوت الملصق المحدد يجب ألا يتجاوز 10 ثوانٍ"}
    }
   }
  }
