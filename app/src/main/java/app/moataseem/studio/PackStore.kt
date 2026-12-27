@@ -60,20 +60,28 @@ object PackStore {
   val p=read(c,id)
   if(p.animated)return p
   val directory=dir(c,id)
-  p.stickers.forEachIndexed{index,sticker->
-   val source=File(directory,sticker.file)
-   val converted=File(directory,"convert_"+index+"_"+System.currentTimeMillis()+".webp")
-   try{
-    AnimatedWebpEncoder.fromStillFile(source,converted)
-    require(converted.length()<=500*1024){"تعذر تحويل الملصق ${index+1} إلى متحرك ضمن حد الحجم"}
-    if(!converted.renameTo(source)){
-     converted.copyTo(source,true)
-     converted.delete()
-    }
-   }catch(e:Exception){
-    converted.delete()
-    throw e
+  val converted=mutableListOf<Pair<File,File>>()
+  try{
+   p.stickers.forEachIndexed{index,sticker->
+    val source=File(directory,sticker.file)
+    val temp=File(directory,"convert_"+index+"_"+UUID.randomUUID()+".webp")
+    AnimatedWebpEncoder.fromStillFile(source,temp)
+    require(temp.length()<=500*1024){"تعذر تحويل الملصق ${index+1} إلى متحرك ضمن حد الحجم"}
+    converted.add(source to temp)
    }
+   converted.forEach{(source,temp)->
+    val backup=File(directory,source.name+".before-animation")
+    source.copyTo(backup,true)
+    try{
+     temp.copyTo(source,true)
+    }catch(e:Exception){
+     backup.copyTo(source,true)
+     throw e
+    }finally{backup.delete()}
+   }
+  }catch(e:Exception){
+   converted.forEach{(source,temp)->temp.delete()}
+   throw e
   }
   p.animated=true
   p.version=System.currentTimeMillis().toString()
@@ -348,6 +356,11 @@ object PackStore {
    val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
    BitmapFactory.decodeFile(image.absolutePath,bounds)
    require(bounds.outWidth==512 && bounds.outHeight==512){"الملصق المحدد يجب أن يكون 512×512"}
+   if(p.animated){
+    require(AnimatedWebpEncoder.isAnimatedWebpFile(image)){"الملصق المتحرك لا يحتوي على إطارات حركة صالحة"}
+   }else{
+    require(!AnimatedWebpEncoder.isAnimatedWebpFile(image)){"لا يمكن إضافة ملصق متحرك إلى حزمة ثابتة"}
+   }
 
    sticker.sound?.let{name->
     require(name.length<=128 && !name.contains('/') && !name.contains("..")){"اسم ملف الصوت غير صالح"}
