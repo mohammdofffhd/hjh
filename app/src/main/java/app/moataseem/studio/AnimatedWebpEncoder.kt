@@ -25,7 +25,7 @@ object AnimatedWebpEncoder {
     fun isVideo(context: Context, uri: Uri): Boolean {
         val mime = context.contentResolver.getType(uri).orEmpty()
         val name = displayName(context, uri).lowercase()
-        return mime.startsWith("video/") || listOf(".mp4", ".mkv", ".mov", ".3gp", ".webm").any(name::endsWith)
+        return mime.startsWith("video/") || listOf(".mp4", ".mkv", ".mov", ".3gp", ".webm").any { name.endsWith(it) }
     }
 
     fun isGif(context: Context, uri: Uri): Boolean {
