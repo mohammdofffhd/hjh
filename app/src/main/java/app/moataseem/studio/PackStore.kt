@@ -255,7 +255,10 @@ object PackStore {
     }
     if(!didWork)Thread.yield()
    }
-   require(encoderOutputDone && muxerStarted && output.exists() && output.length()>0){"تعذر قص الصوت أو تحويله. جرّب ملفًا صوتيًا آخر"}
+   require(encoderOutputDone && muxerStarted){"تعذر قص الصوت أو تحويله. جرّب ملفًا صوتيًا آخر"}
+   muxer?.stop()
+   muxerStarted=false
+   require(output.exists() && output.length()>0){"تعذر إنشاء ملف الصوت الناتج"}
   }finally{
    runCatching{decoder?.stop()};runCatching{decoder?.release()}
    runCatching{encoder?.stop()};runCatching{encoder?.release()}
