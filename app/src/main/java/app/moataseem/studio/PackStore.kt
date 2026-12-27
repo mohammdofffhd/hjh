@@ -5,6 +5,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.media.MediaMetadataRetriever
+import android.media.MediaExtractor
+import android.media.MediaMuxer
+import android.media.MediaFormat
+import java.nio.ByteBuffer
 import android.net.Uri
 import android.provider.OpenableColumns
 import org.json.JSONArray
@@ -48,7 +52,7 @@ object PackStore {
   c.contentResolver.notifyChange(Uri.parse("content://"+BuildConfig.CONTENT_PROVIDER_AUTHORITY+"/metadata"),null)
  }
  fun add(c:Context,id:String,uri:Uri):Pack{
-  val p=read(c,id);require(p.stickers.size<30){"الحد الأقصى 30 ملصقًا"}
+  val p=read(c,id);require(p.stickers.size<60){"الحد الأقصى 60 ملصقًا"}
   val name=display(c,uri);val ext=name.substringAfterLast('.',"").lowercase();val out=File(dir(c,id),"sticker_"+System.currentTimeMillis()+".webp")
   if(p.animated){
    require(ext=="webp"){"للحزمة المتحركة اختر ملف Animated WebP"}
@@ -65,13 +69,82 @@ object PackStore {
   }
   p.stickers.add(Sticker(out.name));p.version=System.currentTimeMillis().toString();save(c,p);return p
  }
- fun sound(c:Context,id:String,uri:Uri):Pack{
-  val p=read(c,id);require(p.stickers.isNotEmpty()){"أضف ملصقًا أولًا"}
-  val ext=display(c,uri).substringAfterLast('.',"").lowercase();require(ext=="opus"||ext=="m4a"){"الصوت يجب أن يكون OPUS أو M4A"}
-  val out=File(dir(c,id),"sound_"+System.currentTimeMillis()+"."+ext)
-  c.contentResolver.openInputStream(uri).use{requireNotNull(it).copyTo(out.outputStream())};require(out.length()<=256*1024){"الصوت أكبر من 256KB"}
-  val r=MediaMetadataRetriever();try{r.setDataSource(c,Uri.fromFile(out));val ms=r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L;require(ms in 1..10000){"الصوت يجب ألا يتجاوز 10 ثوانٍ"}}finally{runCatching{r.release()}}
-  val last=p.stickers.last();p.stickers[p.stickers.lastIndex]=last.copy(sound=out.name);p.version=System.currentTimeMillis().toString();save(c,p);return p
+ fun sound(c:Context,id:String,uri:Uri):Pack = soundAt(c,id,read(c,id).stickers.lastIndex,uri)
+
+ fun soundAt(c:Context,id:String,index:Int,uri:Uri):Pack{
+  val p=read(c,id);require(index in p.stickers.indices){"اختر ملصقًا أولًا"}
+  val ext=display(c,uri).substringAfterLast('.',"").lowercase()
+  require(ext=="opus"||ext=="m4a"||ext=="mp3"||ext=="aac"){"اختر ملف صوت OPUS أو M4A أو MP3 أو AAC"}
+  val raw=File(dir(c,id),"raw_"+UUID.randomUUID()+"."+ext)
+  c.contentResolver.openInputStream(uri).use{requireNotNull(it).copyTo(raw.outputStream())}
+  val retriever=MediaMetadataRetriever()
+  val duration:Long
+  try{retriever.setDataSource(raw.absolutePath);duration=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L}
+  finally{runCatching{retriever.release()}}
+  require(duration>0){"تعذر قراءة مدة الصوت"}
+  val finalFile:File
+  if(duration>10000L){
+   val outExt=if(ext=="opus") "webm" else "m4a"
+   finalFile=File(dir(c,id),"sound_"+System.currentTimeMillis()+"."+outExt)
+   trimAudio(raw,finalFile,ext)
+   raw.delete()
+  }else{
+   finalFile=File(dir(c,id),"sound_"+System.currentTimeMillis()+"."+ext)
+   if(!raw.renameTo(finalFile)){raw.copyTo(finalFile,true);raw.delete()}
+  }
+  require(finalFile.length()<=256*1024){"الصوت بعد القص أكبر من 256KB"}
+  val old=p.stickers[index].sound
+  if(old!=null) File(dir(c,id),old).delete()
+  p.stickers[index]=p.stickers[index].copy(sound=finalFile.name)
+  p.version=System.currentTimeMillis().toString();save(c,p);return p
+ }
+
+ private fun trimAudio(input:File,output:File,sourceExt:String){
+  val extractor=MediaExtractor()
+  var muxer:MediaMuxer?=null
+  try{
+   extractor.setDataSource(input.absolutePath)
+   var track=-1
+   for(i in 0 until extractor.trackCount){
+    val f=extractor.getTrackFormat(i)
+    if(f.getString(MediaFormat.KEY_MIME)?.startsWith("audio/")==true){track=i;break}
+   }
+   require(track>=0){"لم يتم العثور على مسار صوت"}
+   extractor.selectTrack(track)
+   val format=extractor.getTrackFormat(track)
+   val mime=format.getString(MediaFormat.KEY_MIME)?:error("صيغة صوت غير مدعومة")
+   val outputFormat=if(sourceExt=="opus"){
+    require(android.os.Build.VERSION.SDK_INT>=29){"قص OPUS تلقائيًا يحتاج Android 10 أو أحدث"}
+    MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+   }else MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+   muxer=MediaMuxer(output.absolutePath,outputFormat)
+   muxer.addTrack(format)
+   muxer.start()
+   val buffer=ByteBuffer.allocate(1024*1024)
+   val info=MediaMuxer.BufferInfo()
+   while(true){
+    buffer.clear()
+    val size=extractor.readSampleData(buffer,0)
+    if(size<0)break
+    val time=extractor.sampleTime
+    if(time<0 || time>10_000_000L)break
+    info.offset=0;info.size=size;info.presentationTimeUs=time;info.flags=extractor.sampleFlags
+    muxer.writeSampleData(0,buffer,info)
+    if(!extractor.advance())break
+   }
+   muxer.stop()
+  }finally{
+   runCatching{muxer?.release()};runCatching{extractor.release()}
+  }
+  require(output.exists()&&output.length()>0){"تعذر قص الصوت تلقائيًا"}
+ }
+
+ fun removeSticker(c:Context,id:String,index:Int):Pack{
+  val p=read(c,id);require(index in p.stickers.indices)
+  val removed=p.stickers.removeAt(index)
+  File(dir(c,id),removed.file).delete()
+  removed.sound?.let{File(dir(c,id),it).delete()}
+  p.version=System.currentTimeMillis().toString();save(c,p);return p
  }
  private fun display(c:Context,u:Uri):String{var n="file";c.contentResolver.query(u,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())n=it.getString(0)?:n};return n}
 }
