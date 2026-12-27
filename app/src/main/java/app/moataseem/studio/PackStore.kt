@@ -514,27 +514,11 @@ object PackStore {
 
    sticker.sound?.let{name->
     require(name.length<=128 && !name.contains('/') && !name.contains("..")){"اسم ملف الصوت غير صالح"}
-    require(name.endsWith(".opus") || name.endsWith(".m4a")){"صيغة صوت الملصق غير مدعومة. أعد إرفاق الصوت من داخل التطبيق"}
+    require(name.endsWith(".opus")){"صيغة صوت الملصق غير مدعومة. أعد إرفاق الصوت من داخل التطبيق"}
     val sound=File(directory,name)
     require(sound.isFile && sound.length() in 1..(256*1024L)){"ملف صوت الملصق المحدد غير صالح أو أكبر من 256KB"}
-    val header=ByteArray(minOf(64L,sound.length()).toInt())
-    sound.inputStream().use{it.read(header)}
-    if(name.endsWith(".m4a")){
-     require(header.size>=8 && String(header,4,4,Charsets.US_ASCII)=="ftyp"){"ملف الصوت M4A ليس بصيغة MP4/AAC صحيحة"}
-     Mp4AudioSanitizer.removeEditList(sound)
-     require(!Mp4AudioSanitizer.hasEditList(sound)){"ملف M4A يحتوي على Edit List لا يقبله واتساب"}
-    }else{
-     require(header.size>=36 && String(header,0,4,Charsets.US_ASCII)=="OggS" && String(header,28,8,Charsets.US_ASCII)=="OpusHead"){"ملف OPUS يجب أن يكون داخل حاوية OGG"}
-    }
-    val duration=if(name.endsWith(".opus")){
-     oggOpusDurationMs(sound)
-    }else{
-     val retriever=MediaMetadataRetriever()
-     try{
-      retriever.setDataSource(sound.absolutePath)
-      retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L
-     }finally{runCatching{retriever.release()}}
-    }
+    require(isOggOpusFile(sound)){"ملف الصوت يجب أن يكون OGG Opus صالحًا"}
+    val duration=oggOpusDurationMs(sound)
     require(duration in 1..10_000L){"صوت الملصق المحدد يجب ألا يتجاوز 10 ثوانٍ"}
     ProviderDiagnostics.log(c,"SOUND_VALIDATION_OK file=$name bytes=${sound.length()} durationMs=$duration")
    }
