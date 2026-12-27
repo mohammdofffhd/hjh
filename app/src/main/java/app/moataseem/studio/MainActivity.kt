@@ -6,7 +6,6 @@ import android.net.Uri
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.*
@@ -74,7 +73,7 @@ class MainActivity:Activity(){
   refresh()
  }
  private fun text(s:String,size:Int,color:Int,bold:Boolean=false)=TextView(this).apply{text=s;textSize=size.toFloat();setTextColor(color);if(bold)typeface=Typeface.DEFAULT_BOLD;textAlignment=TextView.TEXT_ALIGNMENT_CENTER}
- private fun edit(h:String)=EditText(this).apply{hint=h;setHintTextColor(0xffaaa0bd.toInt());setTextColor(Color.WHITE);textSize=14f;singleLine=true;setPadding(dp(13),0,dp(13),0);background=round(0xff241c3a.toInt(),12);layoutParams=LinearLayout.LayoutParams(-1,dp(50)).apply{bottomMargin=dp(8)}}
+ private fun edit(h:String)=EditText(this).apply{hint=h;setHintTextColor(0xffaaa0bd.toInt());setTextColor(Color.WHITE);textSize=14f;setSingleLine(true);setPadding(dp(13),0,dp(13),0);background=round(0xff241c3a.toInt(),12);layoutParams=LinearLayout.LayoutParams(-1,dp(50)).apply{bottomMargin=dp(8)}}
  private fun button(s:String,primary:Boolean,click:()->Unit)=Button(this).apply{text=s;textSize=13f;isAllCaps=false;setTextColor(Color.WHITE);background=round(if(primary)purple else 0xff40315e.toInt(),12);setOnClickListener{click()};layoutParams=LinearLayout.LayoutParams(-1,dp(46)).apply{topMargin=dp(5)}}
  private fun round(c:Int,r:Int)=GradientDrawable().apply{setColor(c);cornerRadius=dp(r).toFloat()}
  private fun match()=LinearLayout.LayoutParams(-1,-2)
