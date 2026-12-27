@@ -6,12 +6,15 @@ android {
   applicationId 'app.moataseem.studio'
   minSdk 26
   targetSdk 35
-  versionCode 5
-  versionName '1.4.0-opus-diagnostics'
+  versionCode 6
+  versionName '1.5.0-opus-conversion'
   buildConfigField 'String', 'CONTENT_PROVIDER_AUTHORITY', '"app.moataseem.studio.stickercontentprovider"'
  }
  buildFeatures { buildConfig true }
  androidResources { noCompress += ['webp','opus','m4a'] }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
  kotlinOptions { jvmTarget = '17' }
+}
+dependencies {
+ implementation 'io.github.jaredmdobson:concentus:1.0.2'
 }
