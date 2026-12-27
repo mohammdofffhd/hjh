@@ -332,6 +332,30 @@ class MainActivity : Activity() {
         root.addView(grid, full())
         if (p.stickers.isEmpty()) root.addView(label("لسه ما أضفت ملصقات. اضغط إضافة ملصقات للبدء.", 13, muted).apply { setPadding(0, dp(18), 0, 0) })
         root.addView(actionButton("إضافة الحزمة إلى واتساب", true) { addToWhatsApp(PackStore.read(this, id)) })
+        root.addView(actionButton("تشخيص رفض واتساب وعرض السبب", false) { showProviderDiagnostics() })
+    }
+
+    private fun showProviderDiagnostics() {
+        val report = ProviderDiagnostics.read(this).ifBlank { "لا يوجد سجل بعد. اضغط إضافة الحزمة إلى واتساب، انتظر ظهور الرفض، ثم افتح التقرير." }
+        val view = android.widget.TextView(this).apply {
+            text = report
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            typeface = android.graphics.Typeface.MONOSPACE
+        }
+        val scroll = ScrollView(this).apply { addView(view) }
+        AlertDialog.Builder(this)
+            .setTitle("تقرير تشخيص واتساب")
+            .setView(scroll)
+            .setPositiveButton("نسخ التقرير") { _, _ ->
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("WhatsApp diagnostics", report))
+                toast("تم نسخ التقرير. الصقه هنا")
+            }
+            .setNeutralButton("مسح التقرير") { _, _ -> ProviderDiagnostics.clear(this); toast("تم مسح التقرير") }
+            .setNegativeButton("إغلاق", null)
+            .show()
     }
 
     private fun showPackActions(id: String) {
@@ -378,10 +402,14 @@ class MainActivity : Activity() {
     }
 
     private fun addToWhatsApp(p: Pack) {
+        ProviderDiagnostics.clear(this)
+        ProviderDiagnostics.log(this, "EXPORT_START pack=${p.id} name=${p.name} animated=${p.animated} stickers=${p.stickers.size} sounds=${p.stickers.count { it.sound != null }}")
         if (p.stickers.size < 3) { toast("أضف 3 ملصقات على الأقل"); return }
         try {
             PackStore.validateForWhatsApp(this, p.id)
+            ProviderDiagnostics.log(this, "APP_VALIDATION_OK")
             verifyWhatsAppProvider(p)
+            ProviderDiagnostics.log(this, "APP_PROVIDER_PREFLIGHT_OK")
         } catch (e: Exception) {
             toast(e.message ?: "تعذر تجهيز الحزمة لواتساب")
             return
@@ -472,6 +500,7 @@ class MainActivity : Activity() {
 
     private fun startWhatsAppPack(packId: String, packName: String) {
         try {
+            ProviderDiagnostics.log(this, "ADD_INTENT_SENT pack=$packId name=$packName authority=${BuildConfig.CONTENT_PROVIDER_AUTHORITY}")
             startActivityForResult(Intent("com.whatsapp.intent.action.ENABLE_STICKER_PACK")
                 .putExtra("sticker_pack_id", packId)
                 .putExtra("sticker_pack_authority", BuildConfig.CONTENT_PROVIDER_AUTHORITY)
@@ -628,6 +657,7 @@ class MainActivity : Activity() {
                     return
                 }
                 103 -> { PackStore.setCover(this, id, data.data ?: error("لم يتم اختيار صورة")); toast("تم تحديث الغلاف 🖼") }
+                200 -> { ProviderDiagnostics.log(this, "WHATSAPP_RESULT resultCode=$res data=$data"); toast(if (res == RESULT_OK) "واتساب أعاد نتيجة نجاح" else "واتساب رفض أو أغلق الاستيراد؛ افتح تقرير التشخيص") }
             }
         } catch (e: Exception) { toast(e.message ?: "تعذر استيراد الملف") }
         refreshPacks()
