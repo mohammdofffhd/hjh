@@ -18,6 +18,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.BufferedOutputStream
+import org.concentus.OpusEncoder
+import org.concentus.OpusApplication
 import java.util.UUID
 import kotlin.math.max
 
@@ -160,7 +164,7 @@ object PackStore {
     "الملف المختار اسمه OPUS لكنه لا يحتوي على Ogg Opus صالح. اختر ملف OPUS الأصلي غير المحوّل."
    }
 
-   val target=File(dir(c,id),"sound_"+System.currentTimeMillis()+"_"+UUID.randomUUID().toString().take(6)+if(isOggOpus)".opus" else ".m4a")
+   val target=File(dir(c,id),"sound_"+System.currentTimeMillis()+"_"+UUID.randomUUID().toString().take(6)+".opus")
    finalFile=target
    if(isOggOpus){
     require(raw.length() in 1..(256*1024L)){"ملف OPUS أكبر من الحد المسموح (256KB)"}
@@ -169,14 +173,9 @@ object PackStore {
     require(duration in 1..10_000L){"مدة صوت OPUS يجب أن تكون من 1 إلى 10 ثوانٍ"}
     ProviderDiagnostics.log(c,"SOUND_IMPORT_SAVED format=OGG_OPUS file=${target.name} bytes=${target.length()} durationMs=$duration")
    }else{
-    transcodeAndTrimToM4a(raw,target)
+    transcodeAndTrimToOggOpus(raw,target)
     require(target.length() in 1..(256*1024L)){"تعذر ضغط الصوت إلى الحد المسموح (256KB). جرّب صوتًا أقصر"}
-    require(!Mp4AudioSanitizer.hasEditList(target)){"ملف الصوت الناتج يحتوي على Edit List غير مقبول"}
-    val retriever=MediaMetadataRetriever()
-    val duration=try{
-     retriever.setDataSource(target.absolutePath)
-     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L
-    }finally{runCatching{retriever.release()}}
+    val duration=oggOpusDurationMs(target)
     require(duration in 1..10_000L){"مدة الصوت الناتج يجب ألا تتجاوز 10 ثوانٍ"}
    }
   }catch(e:Exception){
@@ -400,6 +399,59 @@ object PackStore {
    runCatching{extractor.release()}
   }
  }
+
+ // Decode common Android audio formats, trim to 9.5s, and encode Ogg Opus.
+ private fun transcodeAndTrimToOggOpus(input:File,output:File){
+  val ex=MediaExtractor();var dec:MediaCodec?=null
+  try{
+   ex.setDataSource(input.absolutePath);var track=-1
+   for(i in 0 until ex.trackCount){val f=ex.getTrackFormat(i);if(f.getString(MediaFormat.KEY_MIME)?.startsWith("audio/")==true){track=i;break}}
+   require(track>=0){"لم يتم التعرف على ملف الصوت"};ex.selectTrack(track)
+   val fmt=ex.getTrackFormat(track);val mime=fmt.getString(MediaFormat.KEY_MIME)?:error("ترميز الصوت غير معروف")
+   dec=MediaCodec.createDecoderByType(mime);dec.configure(fmt,null,null,0);dec.start()
+   var rate=fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE);var channels=fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT);var encoding=AudioFormat.ENCODING_PCM_16BIT
+   val pcm=ByteArrayOutputStream();val info=MediaCodec.BufferInfo();var inDone=false;var outDone=false;var loops=0
+   val max=48_000L*2L*9_500L/1000L
+   while(!outDone && loops++<100_000){
+    var work=false
+    if(!inDone){val ix=dec.dequeueInputBuffer(10_000);if(ix>=0){val buf=dec.getInputBuffer(ix)?:error("تعذر تجهيز الصوت");buf.clear();val time=ex.sampleTime
+     if(time<0 || time>=9_500_000L){dec.queueInputBuffer(ix,0,0,9_500_000L,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inDone=true}
+     else{val n=ex.readSampleData(buf,0);if(n<0){dec.queueInputBuffer(ix,0,0,0L,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inDone=true}else{dec.queueInputBuffer(ix,0,n,time,ex.sampleFlags);ex.advance()}};work=true}}
+    val ix=dec.dequeueOutputBuffer(info,10_000)
+    when{ix==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED->{val of=dec.outputFormat;rate=of.getInteger(MediaFormat.KEY_SAMPLE_RATE);channels=of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);encoding=runCatching{of.getInteger(MediaFormat.KEY_PCM_ENCODING)}.getOrDefault(AudioFormat.ENCODING_PCM_16BIT);work=true}
+     ix>=0->{if(info.size>0 && pcm.size().toLong()<max*2){val buf=dec.getOutputBuffer(ix)?:error("تعذر قراءة الصوت");val mono=convertDecodedPcmToMono16(buf,info.offset,info.size,channels,encoding);val room=(max*2-pcm.size()).toInt().coerceAtLeast(0);pcm.write(mono,0,minOf(mono.size,room-room%2))}
+      val eos=(info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;dec.releaseOutputBuffer(ix,false);if(eos || pcm.size().toLong()>=max*2)outDone=true;work=true}}
+    if(!work)Thread.sleep(1)
+   }
+   require(outDone && pcm.size()>=2){"تعذر فك ترميز هذا الصوت"}
+   val bb=ByteBuffer.wrap(pcm.toByteArray()).order(java.nio.ByteOrder.LITTLE_ENDIAN);val samples=ShortArray(bb.remaining()/2){bb.short}
+   writeOggOpus(resampleMonoTo48k(samples,rate),output)
+  }finally{runCatching{dec?.stop()};runCatching{dec?.release()};runCatching{ex.release()}}
+ }
+ private fun resampleMonoTo48k(src:ShortArray,rate:Int):ShortArray{
+  require(rate in 8_000..192_000){"معدل عينة الصوت غير مدعوم"};if(rate==48_000)return src
+  val n=(src.size.toLong()*48_000/rate).toInt().coerceAtLeast(1)
+  return ShortArray(n){i->val p=i.toDouble()*rate/48_000;val a=p.toInt().coerceIn(0,src.lastIndex);val b=(a+1).coerceAtMost(src.lastIndex);(src[a]*(1-(p-a))+src[b]*(p-a)).toInt().coerceIn(-32768,32767).toShort()}
+ }
+ private fun writeOggOpus(pcm:ShortArray,file:File){
+  val enc=OpusEncoder(48_000,1,OpusApplication.OPUS_APPLICATION_AUDIO);enc.setBitrate(48_000)
+  val serial=UUID.randomUUID().hashCode();var seq=0;var granule=0L
+  BufferedOutputStream(FileOutputStream(file)).use{out->
+   fun page(packet:ByteArray,gp:Long,flags:Int){
+    val lace=mutableListOf<Int>();var left=packet.size;while(left>=255){lace.add(255);left-=255};lace.add(left)
+    val h=ByteArray(27+lace.size);System.arraycopy("OggS".toByteArray(Charsets.US_ASCII),0,h,0,4);h[5]=flags.toByte()
+    for(i in 0..7)h[6+i]=(gp ushr (8*i)).toByte();for(i in 0..3)h[14+i]=(serial ushr (8*i)).toByte();for(i in 0..3)h[18+i]=(seq ushr (8*i)).toByte()
+    h[26]=lace.size.toByte();lace.forEachIndexed{j,v->h[27+j]=v.toByte()}
+    val all=ByteArray(h.size+packet.size);System.arraycopy(h,0,all,0,h.size);System.arraycopy(packet,0,all,h.size,packet.size)
+    val crc=oggCrc(all);for(i in 0..3)all[22+i]=(crc ushr (8*i)).toByte();out.write(all);seq++
+   }
+   val head=ByteArray(19);System.arraycopy("OpusHead".toByteArray(Charsets.US_ASCII),0,head,0,8);head[8]=1;head[9]=1;head[10]=0x38;head[11]=1;head[12]=0x80.toByte();head[13]=0xbb.toByte();page(head,0,2)
+   val vendor="Moataseem Sticker Studio".toByteArray(Charsets.UTF_8);val tags=ByteArrayOutputStream().apply{write("OpusTags".toByteArray(Charsets.US_ASCII));write(le32(vendor.size));write(vendor);write(le32(0))}.toByteArray();page(tags,0,0)
+   var off=0;while(off<pcm.size){val valid=minOf(960,pcm.size-off);val frame=ShortArray(960);System.arraycopy(pcm,off,frame,0,valid);val data=ByteArray(4000);val len=enc.encode(frame,0,960,data,0,data.size);require(len>0){"فشل ترميز OPUS"};granule+=valid;page(data.copyOf(len),312+granule,if(off+valid>=pcm.size)4 else 0);off+=valid}
+  }
+ }
+ private fun le32(v:Int)=byteArrayOf(v.toByte(),(v ushr 8).toByte(),(v ushr 16).toByte(),(v ushr 24).toByte())
+ private fun oggCrc(data:ByteArray):Int{var crc=0;for(x in data){crc=crc xor ((x.toInt() and 255) shl 24);repeat(8){crc=if(crc and 0x80000000.toInt()!=0)(crc shl 1) xor 0x04c11db7 else crc shl 1}};return crc}
 
  // Convert decoder output to mono signed 16-bit PCM before AAC encoding.
  private fun convertDecodedPcmToMono16(source:ByteBuffer,offset:Int,size:Int,channels:Int,encoding:Int):ByteArray{
