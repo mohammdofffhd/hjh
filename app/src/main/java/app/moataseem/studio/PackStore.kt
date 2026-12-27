@@ -190,7 +190,7 @@ object PackStore {
        val target=encoder.getInputBuffer(encoderInputIndex)?:error("تعذر تجهيز الصوت")
        target.clear()
        val remaining=infoSize-pendingOffset
-       var copySize=minOf(remaining,target.remaining(),(maxPcmBytes-totalPcmBytes).toInt)
+       var copySize=minOf(remaining,target.remaining(),(maxPcmBytes-totalPcmBytes).toInt())
        copySize-=copySize%frameBytes
        if(copySize>0){
         val part=source.duplicate()
