@@ -31,7 +31,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = bg
         window.navigationBarColor = bg
-        runCatching { DemoPackInstaller.install(this) }
+        // Remove the old built-in audio demo pack from existing installations.
+        runCatching { PackStore.dir(this, "pack_audio_import_test").deleteRecursively() }
         buildHome()
     }
 
