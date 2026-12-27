@@ -150,32 +150,24 @@ object PackStore {
    c.contentResolver.openInputStream(uri).use{requireNotNull(it){"تعذر فتح ملف الصوت"}.copyTo(raw.outputStream())}
    require(raw.isFile && raw.length()>0L){"ملف الصوت فارغ"}
 
-   // Preserve genuine Ogg/Opus as .opus. Do not decode and re-encode it as M4A:
-   // WhatsApp must receive the original container to let us test its native Opus path.
-   val header=ByteArray(minOf(64L,raw.length()).toInt())
-   raw.inputStream().use{input->
-    var offset=0
-    while(offset<header.size){
-     val count=input.read(header,offset,header.size-offset)
-     if(count<=0)break
-     offset+=count
-    }
+   // Detect real Ogg/Opus by its container signature, never by the picked filename.
+   // The bytes are retained unchanged so WhatsApp receives genuine Ogg Opus.
+   val sourceName=runCatching{display(c,uri)}.getOrDefault("unknown")
+   val isOggOpus=isOggOpusFile(raw)
+   val magic=raw.inputStream().use{input->ByteArray(4).also{input.read(it)}}
+   ProviderDiagnostics.log(c,"SOUND_IMPORT_SOURCE name=$sourceName bytes=${raw.length()} magic=${String(magic,Charsets.US_ASCII)} opusHead=${if(isOggOpus) "YES" else "NO"}")
+   require(!sourceName.endsWith(".opus",ignoreCase=true) || isOggOpus){
+    "الملف المختار اسمه OPUS لكنه لا يحتوي على Ogg Opus صالح. اختر ملف OPUS الأصلي غير المحوّل."
    }
-   val isOggOpus=header.size>=36 &&
-    String(header,0,4,Charsets.US_ASCII)=="OggS" &&
-    String(header,28,8,Charsets.US_ASCII)=="OpusHead"
 
    val target=File(dir(c,id),"sound_"+System.currentTimeMillis()+"_"+UUID.randomUUID().toString().take(6)+if(isOggOpus)".opus" else ".m4a")
    finalFile=target
    if(isOggOpus){
     require(raw.length() in 1..(256*1024L)){"ملف OPUS أكبر من الحد المسموح (256KB)"}
     raw.copyTo(target,true)
-    val retriever=MediaMetadataRetriever()
-    val duration=try{
-     retriever.setDataSource(target.absolutePath)
-     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L
-    }finally{runCatching{retriever.release()}}
+    val duration=oggOpusDurationMs(target)
     require(duration in 1..10_000L){"مدة صوت OPUS يجب أن تكون من 1 إلى 10 ثوانٍ"}
+    ProviderDiagnostics.log(c,"SOUND_IMPORT_SAVED format=OGG_OPUS file=${target.name} bytes=${target.length()} durationMs=$duration")
    }else{
     transcodeAndTrimToM4a(raw,target)
     require(target.length() in 1..(256*1024L)){"تعذر ضغط الصوت إلى الحد المسموح (256KB). جرّب صوتًا أقصر"}
@@ -488,14 +480,56 @@ object PackStore {
     }else{
      require(header.size>=36 && String(header,0,4,Charsets.US_ASCII)=="OggS" && String(header,28,8,Charsets.US_ASCII)=="OpusHead"){"ملف OPUS يجب أن يكون داخل حاوية OGG"}
     }
-    val retriever=MediaMetadataRetriever()
-    val duration=try{
-     retriever.setDataSource(sound.absolutePath)
-     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L
-    }finally{runCatching{retriever.release()}}
+    val duration=if(name.endsWith(".opus")){
+     oggOpusDurationMs(sound)
+    }else{
+     val retriever=MediaMetadataRetriever()
+     try{
+      retriever.setDataSource(sound.absolutePath)
+      retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L
+     }finally{runCatching{retriever.release()}}
+    }
     require(duration in 1..10_000L){"صوت الملصق المحدد يجب ألا يتجاوز 10 ثوانٍ"}
+    ProviderDiagnostics.log(c,"SOUND_VALIDATION_OK file=$name bytes=${sound.length()} durationMs=$duration")
    }
   }
+ }
+
+ private fun isOggOpusFile(file:File):Boolean{
+  if(!file.isFile || file.length()<47L)return false
+  val header=ByteArray(47)
+  file.inputStream().use{input->
+   var offset=0
+   while(offset<header.size){
+    val count=input.read(header,offset,header.size-offset)
+    if(count<=0)return false
+    offset+=count
+   }
+  }
+  return String(header,0,4,Charsets.US_ASCII)=="OggS" &&
+   String(header,28,8,Charsets.US_ASCII)=="OpusHead"
+ }
+
+ // Match WhatsApp's Opus duration calculation: final Ogg granule position minus Opus pre-skip at 48 kHz.
+ private fun oggOpusDurationMs(file:File):Long{
+  val bytes=file.readBytes()
+  require(bytes.size>=47 && String(bytes,0,4,Charsets.US_ASCII)=="OggS" &&
+   String(bytes,28,8,Charsets.US_ASCII)=="OpusHead"){
+   "ملف OPUS ليس صوت Opus داخل حاوية Ogg صالحة"
+  }
+  val preSkip=(bytes[38].toInt() and 0xff) or ((bytes[39].toInt() and 0xff) shl 8)
+  for(i in bytes.size-27 downTo 0){
+   if(bytes[i]=='O'.code.toByte() && bytes[i+1]=='g'.code.toByte() &&
+    bytes[i+2]=='g'.code.toByte() && bytes[i+3]=='S'.code.toByte()){
+    var granule=0L
+    for(b in 7 downTo 0){
+     granule=(granule shl 8) or (bytes[i+6+b].toLong() and 0xffL)
+    }
+    require(granule>preSkip.toLong()){ "تعذر قراءة مدة ملف OPUS من بيانات Ogg" }
+    return (granule-preSkip.toLong())*1000L/48_000L
+   }
+  }
+  error("ملف OPUS لا يحتوي على صفحة Ogg نهائية صالحة")
  }
 
  fun removeSticker(c:Context,id:String,index:Int):Pack{
