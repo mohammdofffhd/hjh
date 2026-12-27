@@ -2,6 +2,7 @@ package app.moataseem.studio
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -39,15 +40,39 @@ class MainActivity:Activity(){
    val box=LinearLayout(this).apply{orientation=1;background=round(card,18);setPadding(dp(14),dp(14),dp(14),dp(14))}
    box.addView(text(p.name,17,Color.WHITE,true));box.addView(text(p.publisher+" • "+p.stickers.size+"/30 ملصق",12,0xffb8afca.toInt()))
    box.addView(text(if(p.stickers.size>=3)"جاهزة للإضافة" else "تحتاج "+(3-p.stickers.size)+" ملصقات إضافية",12,0xffbba0ff.toInt()).apply{setPadding(0,dp(8),0,dp(4))})
-   box.addView(button("＋ إضافة ملصق",false){selected=p.id;picker(101,"image/*")})
+   box.addView(button("＋ إضافة ملصقات متعددة دفعة واحدة",false){selected=p.id;picker(101,"image/*",true)})
+   box.addView(button("🖼 اختيار صورة غلاف الحزمة",false){selected=p.id;picker(103,"image/*")})
    box.addView(button("♫ إضافة صوت لآخر ملصق",false){if(p.stickers.isEmpty())toast("أضف ملصقًا أولًا")else{selected=p.id;picker(102,"audio/*")}})
    box.addView(button("إضافة الحزمة إلى واتساب  →",true){if(p.stickers.size<3)toast("أضف 3 ملصقات على الأقل")else try{startActivityForResult(Intent("com.whatsapp.intent.action.ENABLE_STICKER_PACK").putExtra("sticker_pack_id",p.id).putExtra("sticker_pack_authority",BuildConfig.CONTENT_PROVIDER_AUTHORITY).putExtra("sticker_pack_name",p.name),200)}catch(e:Exception){toast("تأكد من تثبيت واتساب وتحديثه")}})
    list.addView(box,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(12)})
   }
  }
- private fun picker(code:Int,type:String){startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType(type).addCategory(Intent.CATEGORY_OPENABLE),code)}
+ private fun picker(code:Int,type:String,multiple:Boolean=false){
+  val i=Intent(Intent.ACTION_OPEN_DOCUMENT).setType(type).addCategory(Intent.CATEGORY_OPENABLE)
+  if(multiple)i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
+  startActivityForResult(i,code)
+ }
  @Deprecated("legacy picker")
- override fun onActivityResult(req:Int,res:Int,data:Intent?){super.onActivityResult(req,res,data);if(res!=RESULT_OK||data?.data==null)return;val id=selected?:return;try{if(req==101){val p=PackStore.add(this,id,data.data!!);toast("تمت إضافة الملصق — "+p.stickers.size+"/30")}else if(req==102){PackStore.sound(this,id,data.data!!);toast("تم إرفاق الصوت بآخر ملصق 🔊")}}catch(e:Exception){toast(e.message?: "تعذر استيراد الملف")};refresh()}
+ override fun onActivityResult(req:Int,res:Int,data:Intent?){
+  super.onActivityResult(req,res,data);if(res!=RESULT_OK||data==null)return
+  val id=selected?:return
+  try{
+   when(req){
+    101->{
+     val uris=mutableListOf<Uri>()
+     data.clipData?.let{clip->for(i in 0 until clip.itemCount)uris.add(clip.getItemAt(i).uri)}
+     if(uris.isEmpty())data.data?.let{uris.add(it)}
+     if(uris.isEmpty())error("لم يتم اختيار صور")
+     var added=0;val errors=mutableListOf<String>()
+     for(uri in uris){try{PackStore.add(this,id,uri);added++}catch(e:Exception){errors.add(e.message?: "تعذر استيراد صورة")}}
+     toast("تمت إضافة "+added+" من "+uris.size+" ملصق"+if(errors.isNotEmpty())" • تعذر إضافة "+errors.size else "")
+    }
+    102->{val uri=data.data?:error("لم يتم اختيار صوت");PackStore.sound(this,id,uri);toast("تم إرفاق الصوت بآخر ملصق 🔊")}
+    103->{val uri=data.data?:error("لم يتم اختيار صورة");PackStore.setCover(this,id,uri);toast("تم تحديث صورة غلاف الحزمة 🖼")}
+   }
+  }catch(e:Exception){toast(e.message?: "تعذر استيراد الملف")}
+  refresh()
+ }
  private fun text(s:String,size:Int,color:Int,bold:Boolean=false)=TextView(this).apply{text=s;textSize=size.toFloat();setTextColor(color);if(bold)typeface=Typeface.DEFAULT_BOLD;textAlignment=TextView.TEXT_ALIGNMENT_CENTER}
  private fun edit(h:String)=EditText(this).apply{hint=h;setHintTextColor(0xffaaa0bd.toInt());setTextColor(Color.WHITE);textSize=14f;singleLine=true;setPadding(dp(13),0,dp(13),0);background=round(0xff241c3a.toInt(),12);layoutParams=LinearLayout.LayoutParams(-1,dp(50)).apply{bottomMargin=dp(8)}}
  private fun button(s:String,primary:Boolean,click:()->Unit)=Button(this).apply{text=s;textSize=13f;isAllCaps=false;setTextColor(Color.WHITE);background=round(if(primary)purple else 0xff40315e.toInt(),12);setOnClickListener{click()};layoutParams=LinearLayout.LayoutParams(-1,dp(46)).apply{topMargin=dp(5)}}
