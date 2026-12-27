@@ -3,6 +3,7 @@ package app.moataseem.studio
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -32,7 +33,9 @@ object PackStore {
  }
  fun create(c:Context,n:String,pub:String,animated:Boolean):Pack{
   val id="pack_"+UUID.randomUUID().toString().replace("-","").take(18);val d=dir(c,id);d.mkdirs()
-  val b=BitmapFactory.decodeResource(c.resources,R.drawable.ic_launcher)
+  val drawable=c.getDrawable(R.drawable.ic_launcher)!!
+  val b=Bitmap.createBitmap(96,96,Bitmap.Config.ARGB_8888)
+  val canvas=Canvas(b);drawable.setBounds(0,0,96,96);drawable.draw(canvas)
   FileOutputStream(File(d,"tray.png")).use{b.compress(Bitmap.CompressFormat.PNG,100,it)};b.recycle()
   return Pack(id,n,pub,animated,System.currentTimeMillis().toString(),mutableListOf()).also{save(c,it)}
  }
