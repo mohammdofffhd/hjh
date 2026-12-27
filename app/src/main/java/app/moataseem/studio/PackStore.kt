@@ -39,6 +39,14 @@ object PackStore {
   FileOutputStream(File(d,"tray.png")).use{b.compress(Bitmap.CompressFormat.PNG,100,it)};b.recycle()
   return Pack(id,n,pub,animated,System.currentTimeMillis().toString(),mutableListOf()).also{save(c,it)}
  }
+ fun setCover(c:Context,id:String,uri:Uri){
+  val b=c.contentResolver.openInputStream(uri).use{BitmapFactory.decodeStream(it)}?:error("تعذر قراءة صورة الغلاف")
+  val size=minOf(b.width,b.height);val x=(b.width-size)/2;val y=(b.height-size)/2
+  val crop=Bitmap.createBitmap(b,x,y,size,size);val scaled=Bitmap.createScaledBitmap(crop,96,96,true)
+  FileOutputStream(File(dir(c,id),"tray.png")).use{scaled.compress(Bitmap.CompressFormat.PNG,100,it)}
+  b.recycle();if(crop!==b)crop.recycle();if(scaled!==crop&&scaled!==b)scaled.recycle()
+  c.contentResolver.notifyChange(Uri.parse("content://"+BuildConfig.CONTENT_PROVIDER_AUTHORITY+"/metadata"),null)
+ }
  fun add(c:Context,id:String,uri:Uri):Pack{
   val p=read(c,id);require(p.stickers.size<30){"الحد الأقصى 30 ملصقًا"}
   val name=display(c,uri);val ext=name.substringAfterLast('.',"").lowercase();val out=File(dir(c,id),"sticker_"+System.currentTimeMillis()+".webp")
