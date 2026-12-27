@@ -145,28 +145,58 @@ object PackStore {
  fun soundAt(c:Context,id:String,index:Int,uri:Uri):Pack{
   val p=read(c,id);require(index in p.stickers.indices){"اختر ملصقًا أولًا"}
   val raw=File(dir(c,id),"raw_"+UUID.randomUUID()+".audio")
-  val finalFile=File(dir(c,id),"sound_"+System.currentTimeMillis()+"_"+UUID.randomUUID().toString().take(6)+".m4a")
+  var finalFile:File?=null
   try{
    c.contentResolver.openInputStream(uri).use{requireNotNull(it){"تعذر فتح ملف الصوت"}.copyTo(raw.outputStream())}
    require(raw.isFile && raw.length()>0L){"ملف الصوت فارغ"}
-   transcodeAndTrimToM4a(raw,finalFile)
-   require(finalFile.length() in 1..(256*1024L)){"تعذر ضغط الصوت إلى الحد المسموح (256KB). جرّب صوتًا أقصر"}
-   require(!Mp4AudioSanitizer.hasEditList(finalFile)){"ملف الصوت الناتج يحتوي على Edit List غير مقبول"}
-   val retriever=MediaMetadataRetriever()
-   val duration=try{
-    retriever.setDataSource(finalFile.absolutePath)
-    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L
-   }finally{runCatching{retriever.release()}}
-   require(duration in 1..10_000L){"مدة الصوت الناتج يجب ألا تتجاوز 10 ثوانٍ"}
+
+   // Preserve genuine Ogg/Opus as .opus. Do not decode and re-encode it as M4A:
+   // WhatsApp must receive the original container to let us test its native Opus path.
+   val header=ByteArray(minOf(64L,raw.length()).toInt())
+   raw.inputStream().use{input->
+    var offset=0
+    while(offset<header.size){
+     val count=input.read(header,offset,header.size-offset)
+     if(count<=0)break
+     offset+=count
+    }
+   }
+   val isOggOpus=header.size>=36 &&
+    String(header,0,4,Charsets.US_ASCII)=="OggS" &&
+    String(header,28,8,Charsets.US_ASCII)=="OpusHead"
+
+   val target=File(dir(c,id),"sound_"+System.currentTimeMillis()+"_"+UUID.randomUUID().toString().take(6)+if(isOggOpus)".opus" else ".m4a")
+   finalFile=target
+   if(isOggOpus){
+    require(raw.length() in 1..(256*1024L)){"ملف OPUS أكبر من الحد المسموح (256KB)"}
+    raw.copyTo(target,true)
+    val retriever=MediaMetadataRetriever()
+    val duration=try{
+     retriever.setDataSource(target.absolutePath)
+     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L
+    }finally{runCatching{retriever.release()}}
+    require(duration in 1..10_000L){"مدة صوت OPUS يجب أن تكون من 1 إلى 10 ثوانٍ"}
+   }else{
+    transcodeAndTrimToM4a(raw,target)
+    require(target.length() in 1..(256*1024L)){"تعذر ضغط الصوت إلى الحد المسموح (256KB). جرّب صوتًا أقصر"}
+    require(!Mp4AudioSanitizer.hasEditList(target)){"ملف الصوت الناتج يحتوي على Edit List غير مقبول"}
+    val retriever=MediaMetadataRetriever()
+    val duration=try{
+     retriever.setDataSource(target.absolutePath)
+     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L
+    }finally{runCatching{retriever.release()}}
+    require(duration in 1..10_000L){"مدة الصوت الناتج يجب ألا تتجاوز 10 ثوانٍ"}
+   }
   }catch(e:Exception){
-   raw.delete();finalFile.delete()
+   raw.delete();finalFile?.delete()
    throw e
   }finally{
    raw.delete()
   }
+  val ready= requireNotNull(finalFile)
   val old=p.stickers[index].sound
   if(old!=null) File(dir(c,id),old).delete()
-  p.stickers[index]=p.stickers[index].copy(sound=finalFile.name)
+  p.stickers[index]=p.stickers[index].copy(sound=ready.name)
   p.version=System.currentTimeMillis().toString();save(c,p);return p
  }
 
