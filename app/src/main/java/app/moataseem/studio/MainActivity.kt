@@ -3,6 +3,8 @@ package app.moataseem.studio
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
@@ -29,6 +31,52 @@ class MainActivity : Activity() {
         window.statusBarColor = bg
         window.navigationBarColor = bg
         buildHome()
+    }
+
+    private fun hasMediaAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= 34) {
+            checkSelfPermission("android.permission.READ_MEDIA_IMAGES") == PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission("android.permission.READ_MEDIA_VIDEO") == PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission("android.permission.READ_MEDIA_VISUAL_USER_SELECTED") == PackageManager.PERMISSION_GRANTED
+        } else if (Build.VERSION.SDK_INT >= 33) {
+            checkSelfPermission("android.permission.READ_MEDIA_IMAGES") == PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission("android.permission.READ_MEDIA_VIDEO") == PackageManager.PERMISSION_GRANTED
+        } else {
+            checkSelfPermission("android.permission.READ_EXTERNAL_STORAGE") == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun requestMediaAccess() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            requestPermissions(arrayOf(
+                "android.permission.READ_MEDIA_IMAGES",
+                "android.permission.READ_MEDIA_VIDEO",
+                "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+            ), 201)
+        } else if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(arrayOf(
+                "android.permission.READ_MEDIA_IMAGES",
+                "android.permission.READ_MEDIA_VIDEO"
+            ), 201)
+        } else {
+            requestPermissions(arrayOf("android.permission.READ_EXTERNAL_STORAGE"), 201)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 201) {
+            if (hasMediaAccess()) {
+                openMediaPicker()
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle("إذن الوصول للصور والفيديو")
+                    .setMessage("اسمح للتطبيق بالوصول إلى الصور والفيديو من إعدادات الهاتف، أو اختر الملفات يدويًا من زر المتابعة.")
+                    .setNegativeButton("لاحقًا", null)
+                    .setPositiveButton("اختيار الملفات") { _, _ -> openMediaPicker() }
+                    .show()
+            }
+        }
     }
 
     override fun onBackPressed() {
@@ -355,12 +403,30 @@ class MainActivity : Activity() {
     }
 
     private fun pickerMedia(multiple: Boolean = false) {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        if (!hasMediaAccess()) {
+            requestMediaAccess()
+            return
+        }
+        openMediaPicker(multiple)
+    }
+
+    private fun openMediaPicker(multiple: Boolean = true) {
+        val intent = Intent(Intent.ACTION_GET_CONTENT)
             .setType("*/*")
-            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*", "image/gif"))
             .addCategory(Intent.CATEGORY_OPENABLE)
-        if (multiple) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-        startActivityForResult(i, 101)
+        intent.putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+        if (multiple) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        try {
+            startActivityForResult(Intent.createChooser(intent, "اختر الصور أو الفيديوهات"), 101)
+        } catch (e: Exception) {
+            val fallback = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*", "image/gif"))
+                .addCategory(Intent.CATEGORY_OPENABLE)
+            if (multiple) fallback.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            startActivityForResult(fallback, 101)
+        }
     }
 
     private fun picker(code: Int, type: String, multiple: Boolean = false) {
