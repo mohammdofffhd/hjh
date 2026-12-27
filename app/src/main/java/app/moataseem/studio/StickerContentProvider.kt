@@ -96,8 +96,11 @@ class StickerContentProvider : ContentProvider() {
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
-    override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor =
-        AssetFileDescriptor(openFile(uri, mode), 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+    override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor {
+        val descriptor = openFile(uri, mode)
+        val length = descriptor.statSize
+        return AssetFileDescriptor(descriptor, 0, if (length >= 0L) length else AssetFileDescriptor.UNKNOWN_LENGTH)
+    }
 
     override fun getType(uri: Uri): String {
         val parts = uri.pathSegments
