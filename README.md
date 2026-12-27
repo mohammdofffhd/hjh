@@ -2,6 +2,7 @@
 
 Arabic-first Android app for creating WhatsApp sticker packs.
 
+- Friend-style creation flow with separate static, animated, and audio-attachment paths.
 - Custom pack name and publisher.
 - Multiple static or animated packs; static and animated stickers are kept in separate packs.
 - Static images are cropped and converted to 512×512 WebP.
