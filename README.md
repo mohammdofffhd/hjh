@@ -1,6 +1,17 @@
-# 𝑴𝑶𝑨𝑻𝑨𝑺𝑬𝑬𝑴
+# 𝑴𝑶𝑨𝑻𝑨𝑺𝑬𝑬𝑴 — Ultimate Sticker Studio
 
-Android sticker studio for creating WhatsApp-compatible static and animated sticker packs, with audio-sticker workflow support where WhatsApp exposes a supported import path.
+Arabic-first Android app for creating WhatsApp sticker packs.
 
-## Project status
-Initial project setup. Android application source and build workflow will be added next.
+- Custom pack name and publisher.
+- Multiple static or animated packs; static and animated stickers are kept in separate packs.
+- Static images are cropped and converted to 512×512 WebP.
+- Import pre-encoded Animated WebP for animated packs.
+- Attach optional OPUS or M4A audio to each sticker.
+- WhatsApp official third-party sticker ContentProvider and add-pack intent.
+- GitHub Actions builds a debug APK on every push.
+
+Limits enforced: 3–30 stickers per pack; static image 100KB; animated image 500KB; audio 256KB and 10 seconds. Audio requires compatible WhatsApp versions and a completed server-side rollout.
+
+Animated packs currently accept Animated WebP files; video-to-animated-WebP editing is a planned next step.
+
+APK artifact: Actions → latest workflow run → MOATASEEM-debug.
