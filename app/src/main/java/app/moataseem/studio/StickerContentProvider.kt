@@ -2,6 +2,7 @@ package app.moataseem.studio
 
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.res.AssetFileDescriptor
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
@@ -9,34 +10,112 @@ import android.os.ParcelFileDescriptor
 import java.io.File
 import java.io.FileNotFoundException
 
-class StickerContentProvider:ContentProvider(){
- override fun onCreate()=true
- override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor{
-  val x=uri.pathSegments
-  if(x.size==1&&x[0]=="metadata"){
-   val c=MatrixCursor(arrayOf("sticker_pack_identifier","sticker_pack_name","sticker_pack_publisher","sticker_pack_icon","android_play_store_link","ios_app_download_link","sticker_pack_publisher_email","sticker_pack_publisher_website","sticker_pack_privacy_policy_website","sticker_pack_license_agreement_website","image_data_version","whatsapp_will_not_cache_stickers","animated_sticker_pack"))
-   PackStore.all(context!!).forEach{c.addRow(arrayOf(it.id,it.name,it.publisher,"tray.png",null,null,null,null,null,null,it.version,0,if(it.animated)1 else 0))}
-   return c
-  }
-  if(x.size==2&&x[0]=="metadata"){
-   val c=MatrixCursor(arrayOf("sticker_pack_identifier","sticker_pack_name","sticker_pack_publisher","sticker_pack_icon","android_play_store_link","ios_app_download_link","sticker_pack_publisher_email","sticker_pack_publisher_website","sticker_pack_privacy_policy_website","sticker_pack_license_agreement_website","image_data_version","whatsapp_will_not_cache_stickers","animated_sticker_pack"))
-   PackStore.all(context!!).filter{it.id==x[1]}.forEach{c.addRow(arrayOf(it.id,it.name,it.publisher,"tray.png",null,null,null,null,null,null,it.version,0,if(it.animated)1 else 0))}
-   return c
-  }
-  if(x.size==2&&x[0]=="stickers"){
-   val c=MatrixCursor(arrayOf("sticker_file_name","sticker_emoji","sticker_accessibility_text","sticker_sound_file_name"))
-   runCatching{PackStore.read(context!!,x[1])}.getOrNull()?.stickers?.forEach{c.addRow(arrayOf(it.file,"😀","Sticker",it.sound))}
-   return c
-  }
-  throw IllegalArgumentException("Unknown URI: "+uri)
- }
- override fun openFile(uri:Uri,mode:String):ParcelFileDescriptor{
-  val x=uri.pathSegments;if(x.size!=3||x[0]!="stickers_asset")throw FileNotFoundException(uri.toString())
-  val d=PackStore.dir(context!!,x[1]);val f=File(d,x[2]);if(!f.isFile||!f.canonicalPath.startsWith(d.canonicalPath))throw FileNotFoundException(uri.toString())
-  return ParcelFileDescriptor.open(f,ParcelFileDescriptor.MODE_READ_ONLY)
- }
- override fun getType(uri:Uri):String=when{uri.lastPathSegment.orEmpty().endsWith(".opus")->"audio/ogg";uri.lastPathSegment.orEmpty().endsWith(".m4a")->"audio/mp4";uri.lastPathSegment.orEmpty().endsWith(".png")->"image/png";else->"image/webp"}
- override fun insert(uri:Uri,values:ContentValues?)=null
- override fun delete(uri:Uri,selection:String?,selectionArgs:Array<out String>?)=0
- override fun update(uri:Uri,values:ContentValues?,selection:String?,selectionArgs:Array<out String>?)=0
+private data class ExportPack(val identifier: String, val name: String, val source: Pack, val stickers: List<Sticker>)
+
+class StickerContentProvider : ContentProvider() {
+    private val metadataColumns = arrayOf(
+        "sticker_pack_identifier", "sticker_pack_name", "sticker_pack_publisher", "sticker_pack_icon",
+        "android_play_store_link", "ios_app_download_link", "sticker_pack_publisher_email",
+        "sticker_pack_publisher_website", "sticker_pack_privacy_policy_website",
+        "sticker_pack_license_agreement_website", "image_data_version",
+        "whatsapp_will_not_cache_stickers", "animated_sticker_pack"
+    )
+    private val partPattern = Regex("^(pack_[A-Za-z0-9-]+)_part_(\\d+)$")
+
+    override fun onCreate(): Boolean = true
+
+    private fun splitPack(pack: Pack): List<ExportPack> {
+        val count = pack.stickers.size
+        if (count < 3) return emptyList()
+        val partsCount = (count + 29) / 30
+        if (partsCount == 1) return listOf(ExportPack(pack.id, pack.name, pack, pack.stickers.toList()))
+        val baseSize = count / partsCount
+        val extra = count % partsCount
+        var start = 0
+        return (0 until partsCount).map { index ->
+            val size = baseSize + if (index < extra) 1 else 0
+            val slice = pack.stickers.subList(start, start + size).toList()
+            start += size
+            val suffix = " (${index + 1}/$partsCount)"
+            ExportPack("${pack.id}_part_${index + 1}", pack.name.take(128 - suffix.length) + suffix, pack, slice)
+        }
+    }
+
+    private fun resolveExport(identifier: String): ExportPack? {
+        val match = partPattern.matchEntire(identifier)
+        val sourceId = match?.groupValues?.get(1) ?: identifier
+        val pack = runCatching { PackStore.read(requireNotNull(context), sourceId) }.getOrNull() ?: return null
+        return splitPack(pack).firstOrNull { it.identifier == identifier }
+    }
+
+    private fun validSoundName(name: String?): String? {
+        if (name.isNullOrBlank() || name.length > 128 || name.contains('/') || name.contains("..")) return null
+        return name.takeIf { it.endsWith(".opus") || it.endsWith(".m4a") }
+    }
+
+    override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
+        val parts = uri.pathSegments
+        val resolver = requireNotNull(context).contentResolver
+        if (parts.size == 1 && parts[0] == "metadata") {
+            val cursor = MatrixCursor(metadataColumns)
+            PackStore.all(requireNotNull(context)).flatMap(::splitPack).forEach { pack ->
+                cursor.addRow(arrayOf(pack.identifier, pack.name, pack.source.publisher, "tray.png", null, null, null, null, null, null, pack.source.version, 0, if (pack.source.animated) 1 else 0))
+            }
+            cursor.setNotificationUri(resolver, uri)
+            return cursor
+        }
+        if (parts.size == 2 && parts[0] == "metadata") {
+            val cursor = MatrixCursor(metadataColumns)
+            resolveExport(parts[1])?.let { pack ->
+                cursor.addRow(arrayOf(pack.identifier, pack.name, pack.source.publisher, "tray.png", null, null, null, null, null, null, pack.source.version, 0, if (pack.source.animated) 1 else 0))
+            }
+            cursor.setNotificationUri(resolver, uri)
+            return cursor
+        }
+        if (parts.size == 2 && parts[0] == "stickers") {
+            val cursor = MatrixCursor(arrayOf("sticker_file_name", "sticker_emoji", "sticker_accessibility_text", "sticker_sound_file_name"))
+            resolveExport(parts[1])?.stickers?.forEach { sticker ->
+                cursor.addRow(arrayOf(sticker.file, "😀", "Sticker", validSoundName(sticker.sound)))
+            }
+            cursor.setNotificationUri(resolver, uri)
+            return cursor
+        }
+        throw IllegalArgumentException("Unknown URI: $uri")
+    }
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        val parts = uri.pathSegments
+        if (parts.size != 3 || parts[0] != "stickers_asset") throw FileNotFoundException(uri.toString())
+        val export = resolveExport(parts[1]) ?: throw FileNotFoundException(uri.toString())
+        val name = parts[2]
+        val permitted = name == "tray.png" || export.stickers.any { it.file == name || validSoundName(it.sound) == name }
+        if (!permitted) throw FileNotFoundException(uri.toString())
+        val directory = PackStore.dir(requireNotNull(context), export.source.id).canonicalFile
+        val file = File(directory, name).canonicalFile
+        if (!file.isFile || file.parentFile != directory) throw FileNotFoundException(uri.toString())
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+
+    override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor =
+        AssetFileDescriptor(openFile(uri, mode), 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+
+    override fun getType(uri: Uri): String {
+        val parts = uri.pathSegments
+        return when {
+            parts.size == 1 && parts[0] == "metadata" -> "vnd.android.cursor.dir/vnd.${BuildConfig.CONTENT_PROVIDER_AUTHORITY}.metadata"
+            parts.size == 2 && parts[0] == "metadata" -> "vnd.android.cursor.item/vnd.${BuildConfig.CONTENT_PROVIDER_AUTHORITY}.metadata"
+            parts.size == 2 && parts[0] == "stickers" -> "vnd.android.cursor.dir/vnd.${BuildConfig.CONTENT_PROVIDER_AUTHORITY}.stickers"
+            parts.size == 3 && parts[0] == "stickers_asset" && resolveExport(parts[1]) != null -> when {
+                parts[2] == "tray.png" -> "image/png"
+                parts[2].endsWith(".m4a") -> "audio/mp4"
+                parts[2].endsWith(".opus") -> "audio/ogg"
+                else -> "image/webp"
+            }
+            else -> throw IllegalArgumentException("Unknown URI: $uri")
+        }
+    }
+
+    override fun insert(uri: Uri, values: ContentValues?) = null
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?) = 0
 }
