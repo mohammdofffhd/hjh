@@ -144,23 +144,33 @@ object PackStore {
  fun soundAt(c:Context,id:String,index:Int,uri:Uri):Pack{
   val p=read(c,id);require(index in p.stickers.indices){"اختر ملصقًا أولًا"}
   val raw=File(dir(c,id),"raw_"+UUID.randomUUID()+".audio")
-  c.contentResolver.openInputStream(uri).use{requireNotNull(it).copyTo(raw.outputStream())}
-  val finalFile=File(dir(c,id),"sound_"+System.currentTimeMillis()+".m4a")
+  val finalFile=File(dir(c,id),"sound_"+System.currentTimeMillis()+"_"+UUID.randomUUID().toString().take(6)+".m4a")
   try{
+   c.contentResolver.openInputStream(uri).use{requireNotNull(it){"تعذر فتح ملف الصوت"}.copyTo(raw.outputStream())}
+   require(raw.isFile && raw.length()>0L){"ملف الصوت فارغ"}
    transcodeAndTrimToM4a(raw,finalFile)
-   require(finalFile.length()<=256*1024){"الصوت بعد القص أكبر من 256KB"}
+   require(finalFile.length() in 1..(256*1024L)){"تعذر ضغط الصوت إلى الحد المسموح (256KB). جرّب صوتًا أقصر"}
+   require(!Mp4AudioSanitizer.hasEditList(finalFile)){"ملف الصوت الناتج يحتوي على Edit List غير مقبول"}
+   val retriever=MediaMetadataRetriever()
+   val duration=try{
+    retriever.setDataSource(finalFile.absolutePath)
+    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L
+   }finally{runCatching{retriever.release()}}
+   require(duration in 1..10_000L){"مدة الصوت الناتج يجب ألا تتجاوز 10 ثوانٍ"}
   }catch(e:Exception){
-   raw.delete();finalFile.delete();throw e
+   raw.delete();finalFile.delete()
+   throw e
+  }finally{
+   raw.delete()
   }
-  raw.delete()
   val old=p.stickers[index].sound
   if(old!=null) File(dir(c,id),old).delete()
   p.stickers[index]=p.stickers[index].copy(sound=finalFile.name)
   p.version=System.currentTimeMillis().toString();save(c,p);return p
  }
 
- // Decode and re-encode to an AAC/M4A sound that WhatsApp accepts.
- // PCM is capped at ten seconds, so longer recordings are trimmed automatically.
+ // Any audio container supported by Android's decoder is decoded to PCM, downmixed to
+ // mono, trimmed to 9.5 seconds, and encoded as AAC-LC in an M4A without an edit list.
  private fun transcodeAndTrimToM4a(input:File,output:File){
   val extractor=MediaExtractor()
   var decoder:MediaCodec?=null
@@ -171,65 +181,91 @@ object PackStore {
    extractor.setDataSource(input.absolutePath)
    var track=-1
    for(i in 0 until extractor.trackCount){
-    val f=extractor.getTrackFormat(i)
-    if(f.getString(MediaFormat.KEY_MIME)?.startsWith("audio/")==true){track=i;break}
+    val format=extractor.getTrackFormat(i)
+    if(format.getString(MediaFormat.KEY_MIME)?.startsWith("audio/")==true){track=i;break}
    }
    require(track>=0){"لم يتم التعرف على ملف الصوت"}
    extractor.selectTrack(track)
    val inputFormat=extractor.getTrackFormat(track)
-   val mime=inputFormat.getString(MediaFormat.KEY_MIME)?:error("صيغة الصوت غير مدعومة")
-   val sampleRate=(if(inputFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 48000).coerceIn(8000,48000)
-   val channels=(if(inputFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1).coerceIn(1,2)
-
-   decoder=MediaCodec.createDecoderByType(mime)
+   val mime=inputFormat.getString(MediaFormat.KEY_MIME)?:error("ترميز الصوت الأصلي غير معروف")
+   decoder=try{
+    MediaCodec.createDecoderByType(mime)
+   }catch(e:Exception){
+    throw IllegalArgumentException("جهازك لا يدعم فك ترميز هذا النوع من الصوت ($mime). جرّب MP3 أو M4A أو OPUS أو WAV",e)
+   }
    decoder.configure(inputFormat,null,null,0)
    decoder.start()
 
-   val audioOut=MediaFormat.createAudioFormat("audio/mp4a-latm",sampleRate,channels).apply{
-    setInteger(MediaFormat.KEY_AAC_PROFILE,MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-    setInteger(MediaFormat.KEY_BIT_RATE,if(channels==1)64000 else 96000)
-    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,32768)
-   }
-   encoder=MediaCodec.createEncoderByType("audio/mp4a-latm")
-   encoder.configure(audioOut,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE)
-   encoder.start()
-   muxer=MediaMuxer(output.absolutePath,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-
-   val decInfo=MediaCodec.BufferInfo()
-   val encInfo=MediaCodec.BufferInfo()
+   var pcmSampleRate=0
+   var pcmChannels=0
+   var pcmEncoding=AudioFormat.ENCODING_PCM_16BIT
+   var maxPcmBytes=0L
+   var encoderReady=false
    var decoderInputDone=false
    var decoderOutputDone=false
    var encoderInputDone=false
    var encoderOutputDone=false
-   var pendingDecoderIndex=-1
+   var pendingPcm=ByteArray(0)
    var pendingOffset=0
-   var firstPts:Long?=null
-   var totalPcmBytes=0L
+   var decodedPcmBytes=0L
+   var encodedPcmBytes=0L
    var outputTrack=-1
-   val frameBytes=channels*2
-   val maxPcmBytes=sampleRate.toLong()*frameBytes.toLong()*9_500L/1_000L
    var loops=0
 
-   while(!encoderOutputDone && loops<100000){
+   fun ensureEncoderReady(){
+    if(encoderReady)return
+    val decodedFormat=decoder!!.outputFormat
+    pcmSampleRate=decodedFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+    pcmChannels=decodedFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+    pcmEncoding=runCatching{decodedFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)}.getOrDefault(AudioFormat.ENCODING_PCM_16BIT)
+    require(pcmSampleRate in 8000..48000){"معدل العينة الناتج من الصوت غير مدعوم"}
+    require(pcmChannels in 1..8){"عدد قنوات الصوت غير مدعوم"}
+    maxPcmBytes=pcmSampleRate.toLong()*2L*9_500L/1_000L
+
+    val outputFormat=MediaFormat.createAudioFormat("audio/mp4a-latm",pcmSampleRate,1).apply{
+     setInteger(MediaFormat.KEY_AAC_PROFILE,MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+     setInteger(MediaFormat.KEY_BIT_RATE,48_000)
+     setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,16_384)
+    }
+    val created=try{
+     MediaCodec.createEncoderByType("audio/mp4a-latm")
+    }catch(e:Exception){
+     throw IllegalStateException("جهازك لا يدعم إنشاء صوت AAC المطلوب لواتساب",e)
+    }
+    try{
+     created.configure(outputFormat,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE)
+     created.start()
+    }catch(e:Exception){
+     runCatching{created.release()}
+     throw e
+    }
+    encoder=created
+    muxer=MediaMuxer(output.absolutePath,MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+    encoderReady=true
+   }
+
+   val decInfo=MediaCodec.BufferInfo()
+   val encInfo=MediaCodec.BufferInfo()
+   while(!encoderOutputDone && loops<100_000){
     loops++
     var didWork=false
 
     if(!decoderInputDone){
-     val inputIndex=decoder.dequeueInputBuffer(0)
+     val inputIndex=decoder!!.dequeueInputBuffer(0)
      if(inputIndex>=0){
-      val buffer=decoder.getInputBuffer(inputIndex)?:error("تعذر تجهيز الصوت")
+      val buffer=decoder!!.getInputBuffer(inputIndex)?:error("تعذر تجهيز ملف الصوت")
       buffer.clear()
       val sampleTime=extractor.sampleTime
-      if(totalPcmBytes>=maxPcmBytes || sampleTime<0 || sampleTime>=10_000_000L){
-       decoder.queueInputBuffer(inputIndex,0,0,if(sampleTime>0)sampleTime else 10_000_000L,MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+      if(sampleTime<0L || sampleTime>=10_000_000L){
+       decoder!!.queueInputBuffer(inputIndex,0,0,10_000_000L,MediaCodec.BUFFER_FLAG_END_OF_STREAM)
        decoderInputDone=true
       }else{
        val size=extractor.readSampleData(buffer,0)
        if(size<0){
-        decoder.queueInputBuffer(inputIndex,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+        decoder!!.queueInputBuffer(inputIndex,0,0,0L,MediaCodec.BUFFER_FLAG_END_OF_STREAM)
         decoderInputDone=true
        }else{
-        decoder.queueInputBuffer(inputIndex,0,size,sampleTime,extractor.sampleFlags)
+        decoder!!.queueInputBuffer(inputIndex,0,size,sampleTime,extractor.sampleFlags)
         extractor.advance()
        }
       }
@@ -237,97 +273,102 @@ object PackStore {
      }
     }
 
-    if(pendingDecoderIndex<0 && !decoderOutputDone){
-     val index=decoder.dequeueOutputBuffer(decInfo,0)
-     if(index>=0){
-      pendingDecoderIndex=index
-      pendingOffset=0
-      didWork=true
-     }else if(index==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){
-      didWork=true
-     }
-    }
-
-    if(pendingDecoderIndex>=0){
-     val infoSize=decInfo.size
-     val isEos=(decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0
-     if(infoSize>0 && totalPcmBytes<maxPcmBytes){
-      val encoderInputIndex=encoder.dequeueInputBuffer(0)
-      if(encoderInputIndex>=0){
-       val source=decoder.getOutputBuffer(pendingDecoderIndex)?:error("تعذر قراءة الصوت")
-       val target=encoder.getInputBuffer(encoderInputIndex)?:error("تعذر تجهيز الصوت")
-       target.clear()
-       val remaining=infoSize-pendingOffset
-       var copySize=minOf(remaining,target.remaining(),(maxPcmBytes-totalPcmBytes).toInt())
-       copySize-=copySize%frameBytes
-       if(copySize>0){
-        val part=source.duplicate()
-        part.position(decInfo.offset+pendingOffset)
-        part.limit(decInfo.offset+pendingOffset+copySize)
-        target.put(part)
-        val base=firstPts?:decInfo.presentationTimeUs.also{firstPts=it}
-        val frameOffset=pendingOffset/frameBytes
-        val pts=(decInfo.presentationTimeUs-base).coerceAtLeast(0L)+(frameOffset.toLong()*1_000_000L/sampleRate)
-        encoder.queueInputBuffer(encoderInputIndex,0,copySize,pts,0)
-        totalPcmBytes+=copySize
-        pendingOffset+=copySize
-        didWork=true
-       }else{
-        encoder.queueInputBuffer(encoderInputIndex,0,0,decInfo.presentationTimeUs,0)
-        didWork=true
-       }
-       if(pendingOffset>=infoSize || totalPcmBytes>=maxPcmBytes){
-        decoder.releaseOutputBuffer(pendingDecoderIndex,false)
-        pendingDecoderIndex=-1
-        if(isEos)decoderOutputDone=true
-       }
-      }
-     }else{
-      decoder.releaseOutputBuffer(pendingDecoderIndex,false)
-      pendingDecoderIndex=-1
-      if(isEos)decoderOutputDone=true
-      didWork=true
-     }
-    }
-
-    if(decoderOutputDone && !encoderInputDone){
-     val inputIndex=encoder.dequeueInputBuffer(0)
+    val activeEncoder=encoder
+    if(activeEncoder!=null && pendingOffset<pendingPcm.size){
+     val inputIndex=activeEncoder.dequeueInputBuffer(0)
      if(inputIndex>=0){
-      val pts=totalPcmBytes/frameBytes*1_000_000L/sampleRate
-      encoder.queueInputBuffer(inputIndex,0,0,pts,MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+      val target=activeEncoder.getInputBuffer(inputIndex)?:error("تعذر تجهيز الصوت للتحويل")
+      target.clear()
+      var size=minOf(pendingPcm.size-pendingOffset,target.remaining())
+      size-=size%2
+      require(size>0){"تعذر تجهيز بيانات الصوت للتحويل"}
+      target.put(pendingPcm,pendingOffset,size)
+      val pts=encodedPcmBytes*1_000_000L/(pcmSampleRate.toLong()*2L)
+      activeEncoder.queueInputBuffer(inputIndex,0,size,pts,0)
+      pendingOffset+=size
+      encodedPcmBytes+=size
+      if(pendingOffset>=pendingPcm.size){
+       pendingPcm=ByteArray(0);pendingOffset=0
+      }
+      didWork=true
+     }
+    }
+
+    if(pendingPcm.isEmpty() && !decoderOutputDone){
+     val index=decoder!!.dequeueOutputBuffer(decInfo,10_000)
+     when{
+      index==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED->{
+       ensureEncoderReady()
+       didWork=true
+      }
+      index==MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED->{didWork=true}
+      index>=0->{
+       if(decInfo.size>0 && decodedPcmBytes<maxPcmBytes){
+        if(!encoderReady)ensureEncoderReady()
+        val source=decoder!!.getOutputBuffer(index)?:error("تعذر قراءة الصوت بعد فك الترميز")
+        val converted=convertDecodedPcmToMono16(source,decInfo.offset,decInfo.size,pcmChannels,pcmEncoding)
+        val remaining=(maxPcmBytes-decodedPcmBytes).coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val keep=minOf(converted.size,remaining)
+        val aligned=keep-keep%2
+        if(aligned>0){
+         pendingPcm=converted.copyOf(aligned)
+         pendingOffset=0
+         decodedPcmBytes+=aligned
+        }
+       }
+       val eos=(decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0
+       decoder!!.releaseOutputBuffer(index,false)
+       if(eos || decodedPcmBytes>=maxPcmBytes)decoderOutputDone=true
+       didWork=true
+      }
+     }
+    }
+
+    if(decoderOutputDone && pendingPcm.isEmpty() && !encoderInputDone && encoder!=null){
+     val inputIndex=encoder!!.dequeueInputBuffer(0)
+     if(inputIndex>=0){
+      val pts=encodedPcmBytes*1_000_000L/(pcmSampleRate.toLong()*2L)
+      encoder!!.queueInputBuffer(inputIndex,0,0,pts,MediaCodec.BUFFER_FLAG_END_OF_STREAM)
       encoderInputDone=true
       didWork=true
      }
     }
 
-    val encodedIndex=encoder.dequeueOutputBuffer(encInfo,0)
-    when{
-     encodedIndex==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED->{
-      outputTrack=muxer.addTrack(encoder.outputFormat)
-      muxer.start()
-      muxerStarted=true
-      didWork=true
-     }
-     encodedIndex>=0->{
-      val encoded=encoder.getOutputBuffer(encodedIndex)
-      if(encInfo.size>0){
-       require(muxerStarted && encoded!=null){"تعذر إنشاء ملف الصوت"}
-       encoded!!.position(encInfo.offset)
-       encoded.limit(encInfo.offset+encInfo.size)
-       muxer.writeSampleData(outputTrack,encoded,encInfo)
+    if(encoder!=null){
+     val encodedIndex=encoder!!.dequeueOutputBuffer(encInfo,0)
+     when{
+      encodedIndex==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED->{
+       if(outputTrack<0){
+        outputTrack=muxer!!.addTrack(encoder!!.outputFormat)
+        muxer!!.start()
+        muxerStarted=true
+       }
+       didWork=true
       }
-      if((encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0)encoderOutputDone=true
-      encoder.releaseOutputBuffer(encodedIndex,false)
-      didWork=true
+      encodedIndex>=0->{
+       val encoded=encoder!!.getOutputBuffer(encodedIndex)
+       val codecConfig=(encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG)!=0
+       if(encInfo.size>0 && !codecConfig){
+        require(muxerStarted && encoded!=null){"تعذر إنشاء ملف M4A"}
+        encoded!!.position(encInfo.offset)
+        encoded.limit(encInfo.offset+encInfo.size)
+        muxer!!.writeSampleData(outputTrack,encoded,encInfo)
+       }
+       if((encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0)encoderOutputDone=true
+       encoder!!.releaseOutputBuffer(encodedIndex,false)
+       didWork=true
+      }
      }
     }
-    if(!didWork)Thread.yield()
+
+    if(!didWork)Thread.sleep(1)
    }
-   require(encoderOutputDone && muxerStarted){"تعذر قص الصوت أو تحويله. جرّب ملفًا صوتيًا آخر"}
-   muxer?.stop()
+   require(encoderOutputDone && muxerStarted){"تعذر تحويل هذا الملف الصوتي. تأكد أن جهازك يدعم ترميزه أو جرّب MP3 أو M4A أو OPUS أو WAV"}
+   muxer!!.stop()
    muxerStarted=false
-   require(output.exists() && output.length()>0){"تعذر إنشاء ملف الصوت الناتج"}
+   require(output.isFile && output.length()>0L){"تعذر إنشاء ملف الصوت الناتج"}
    Mp4AudioSanitizer.removeEditList(output)
+   require(!Mp4AudioSanitizer.hasEditList(output)){"تعذر تجهيز ملف الصوت لتوافق واتساب"}
   }finally{
    runCatching{decoder?.stop()};runCatching{decoder?.release()}
    runCatching{encoder?.stop()};runCatching{encoder?.release()}
@@ -335,6 +376,45 @@ object PackStore {
    runCatching{muxer?.release()}
    runCatching{extractor.release()}
   }
+ }
+
+ // Convert decoder output to mono signed 16-bit PCM before AAC encoding.
+ private fun convertDecodedPcmToMono16(source:ByteBuffer,offset:Int,size:Int,channels:Int,encoding:Int):ByteArray{
+  val bytesPerSample=when(encoding){
+   AudioFormat.ENCODING_PCM_8BIT->1
+   AudioFormat.ENCODING_PCM_16BIT->2
+   AudioFormat.ENCODING_PCM_FLOAT,AudioFormat.ENCODING_PCM_32BIT->4
+   AudioFormat.ENCODING_PCM_24BIT_PACKED->3
+   else->error("ترميز PCM الناتج من جهازك غير مدعوم: $encoding")
+  }
+  val frameBytes=bytesPerSample*channels
+  require(offset>=0 && size>=0 && offset.toLong()+size.toLong()<=source.limit().toLong()){"بيانات الصوت المفكوكة غير مكتملة"}
+  val alignedSize=size-size%frameBytes
+  val input=source.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN)
+  input.position(offset);input.limit(offset+alignedSize)
+  val frames=alignedSize/frameBytes
+  val output=ByteBuffer.allocate(frames*2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+  repeat(frames){
+   var sum=0L
+   repeat(channels){
+    val sample=when(encoding){
+     AudioFormat.ENCODING_PCM_8BIT->((input.get().toInt() and 0xff)-128) shl 8
+     AudioFormat.ENCODING_PCM_16BIT->input.short.toInt()
+     AudioFormat.ENCODING_PCM_FLOAT->(input.float.coerceIn(-1f,1f)*32767f).toInt()
+     AudioFormat.ENCODING_PCM_24BIT_PACKED->{
+      val b0=input.get().toInt() and 0xff
+      val b1=input.get().toInt() and 0xff
+      val b2=input.get().toInt()
+      (b0 or (b1 shl 8) or (b2 shl 16)) shr 8
+     }
+     AudioFormat.ENCODING_PCM_32BIT->input.int shr 16
+     else->0
+    }
+    sum+=sample.toLong()
+   }
+   output.putShort((sum/channels).coerceIn(-32768L,32767L).toShort())
+  }
+  return output.array()
  }
 
  fun validateForWhatsApp(c:Context,id:String){
