@@ -373,17 +373,26 @@ class MainActivity : Activity() {
                 "واتساب لا يستطيع قراءة قائمة الملصقات كاملة"
             }
             val fileColumn = cursor.getColumnIndexOrThrow("sticker_file_name")
-            val names = mutableSetOf<String>()
-            while (cursor.moveToNext()) names.add(cursor.getString(fileColumn))
-            require(names.size == p.stickers.size && p.stickers.all { it.file in names }) {
-                "أسماء ملفات الملصقات لا تطابق القائمة"
+            val soundColumn = cursor.getColumnIndex("sticker_sound_file_name")
+            require(soundColumn >= 0) { "مزوّد الملصقات لا يعرض عمود ملفات الصوت" }
+            val exportedSounds = mutableMapOf<String, String?>()
+            while (cursor.moveToNext()) {
+                exportedSounds[cursor.getString(fileColumn)] = cursor.getString(soundColumn)
+            }
+            require(exportedSounds.size == p.stickers.size && p.stickers.all { exportedSounds[it.file] == it.sound }) {
+                "أسماء ملفات الصوت لا تطابق الملصقات المحفوظة"
             }
         }
 
-        val assets = listOf("tray.png") + p.stickers.map { it.file }
+        val assets = listOf("tray.png") + p.stickers.map { it.file } + p.stickers.mapNotNull { it.sound }
         assets.forEach { name ->
             val uri = Uri.parse("content://$authority/stickers_asset/${p.id}/$name")
-            val expectedType = if (name == "tray.png") "image/png" else "image/webp"
+            val expectedType = when {
+                name == "tray.png" -> "image/png"
+                name.endsWith(".m4a") -> "audio/mp4"
+                name.endsWith(".opus") -> "audio/ogg"
+                else -> "image/webp"
+            }
             require(resolver.getType(uri) == expectedType) {
                 "نوع ملف غير صحيح داخل المزوّد: $name"
             }
