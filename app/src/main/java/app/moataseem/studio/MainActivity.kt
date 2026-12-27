@@ -83,7 +83,7 @@ class MainActivity : Activity() {
         root.addView(search, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(12); bottomMargin = dp(12) })
         packsList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(packsList, full())
-        root.addView(label("يدعم استيراد عدة صور دفعة واحدة، وصور الغلاف، وملفات Animated WebP، وإرفاق صوت بالملصق الأخير.", 11, muted).apply { gravity = Gravity.CENTER; setPadding(dp(4), dp(18), dp(4), 0) })
+        root.addView(label("يدعم استيراد عدة صور دفعة واحدة، وصور الغلاف، وملفات Animated WebP، وإرفاق صوت لكل ملصق.", 11, muted).apply { gravity = Gravity.CENTER; setPadding(dp(4), dp(18), dp(4), 0) })
         refreshPacks()
     }
 
@@ -129,6 +129,7 @@ class MainActivity : Activity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val n = name.text.toString().trim(); val a = author.text.toString().trim()
                 if (n.isBlank() || a.isBlank()) toast("اكتب اسم الحزمة والناشر")
+                else if (n.length > 128 || a.length > 128) toast("اسم الحزمة والناشر يجب ألا يتجاوزا 128 حرفًا")
                 else { val p = PackStore.create(this, n, a, animated.isChecked); selected = p.id; dialog.dismiss(); refreshPacks(); showPackDetails(p.id) }
             }
         }
@@ -242,8 +243,8 @@ class MainActivity : Activity() {
         box.addView(name, full()); box.addView(author, full())
         AlertDialog.Builder(this).setTitle("تعديل بيانات الحزمة").setView(box).setNegativeButton("إلغاء", null).setPositiveButton("حفظ") { _, _ ->
             val n = name.text.toString().trim(); val a = author.text.toString().trim()
-            if (n.isNotBlank() && a.isNotBlank()) { PackStore.save(this, p.copy(name = n, publisher = a, version = System.currentTimeMillis().toString())); refreshPacks(); toast("تم تحديث بيانات الحزمة") }
-            else toast("الاسم والناشر مطلوبان")
+            if (n.isNotBlank() && a.isNotBlank() && n.length <= 128 && a.length <= 128) { PackStore.save(this, p.copy(name = n, publisher = a, version = System.currentTimeMillis().toString())); refreshPacks(); toast("تم تحديث بيانات الحزمة") }
+            else toast("اكتب الاسم والناشر، ولا يتجاوز أي منهما 128 حرفًا")
         }.show()
     }
 
@@ -262,11 +263,40 @@ class MainActivity : Activity() {
 
     private fun addToWhatsApp(p: Pack) {
         if (p.stickers.size < 3) { toast("أضف 3 ملصقات على الأقل"); return }
+        try { PackStore.validateForWhatsApp(this, p.id) }
+        catch (e: Exception) { toast(e.message ?: "الحزمة تحتاج تصحيحًا قبل إضافتها"); return }
+
+        val partsCount = (p.stickers.size + 29) / 30
+        if (partsCount <= 1) { startWhatsAppPack(p.id, p.name); return }
+
+        val baseSize = p.stickers.size / partsCount
+        val extra = p.stickers.size % partsCount
+        var start = 1
+        val labels = Array(partsCount) { index ->
+            val size = baseSize + if (index < extra) 1 else 0
+            val end = start + size - 1
+            val label = "الحزمة ${index + 1}  •  الملصقات $start–$end"
+            start = end + 1
+            label
+        }
+        AlertDialog.Builder(this)
+            .setTitle("الحزمة كبيرة لواتساب")
+            .setMessage("واتساب يسمح بحد أقصى 30 ملصقًا في الحزمة الواحدة. قسمتها لك تلقائيًا؛ اختر الجزء الذي تريد إضافته.")
+            .setItems(labels) { _, which ->
+                val suffix = " (${which + 1}/$partsCount)"
+                val exportName = p.name.take(128 - suffix.length) + suffix
+                startWhatsAppPack("${p.id}_part_${which + 1}", exportName)
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun startWhatsAppPack(packId: String, packName: String) {
         try {
             startActivityForResult(Intent("com.whatsapp.intent.action.ENABLE_STICKER_PACK")
-                .putExtra("sticker_pack_id", p.id)
+                .putExtra("sticker_pack_id", packId)
                 .putExtra("sticker_pack_authority", BuildConfig.CONTENT_PROVIDER_AUTHORITY)
-                .putExtra("sticker_pack_name", p.name), 200)
+                .putExtra("sticker_pack_name", packName), 200)
         } catch (_: Exception) { toast("تأكد من تثبيت واتساب وتحديثه") }
     }
 
