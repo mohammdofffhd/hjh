@@ -30,6 +30,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.statusBarColor = bg
         window.navigationBarColor = bg
+        runCatching { DemoPackInstaller.install(this) }
         buildHome()
     }
 
